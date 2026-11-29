@@ -233,7 +233,8 @@ them on the job's own test stack and calls the routes the job's change can reach
 - `fx selftest` runs the table on the base branch. What the job brings stops it: a mismatch goes to the builder; a
   route it adds without a row waits for its rows, which come from the ticket or from you, never from the builder.
   What the base branch already gets wrong stops no job but one that touches that route: you hear of it at once and
-  its fix task runs first.
+  its fix task runs first. A new job waits only for the base run of the repositories it changes and the apps they
+  need (`app.needs`); one whose repositories intake has not named yet waits for every one.
 - Which rows a gate calls: the rows the job changes or adds, the routes the base branch did not have, and the routes
   whose handler is a file the job changed or a file that uses one (followed by name, two steps; a config file by the
   keys it changed, such as `config('mail.from.address')`; a class also by the project's own interfaces it implements,
@@ -861,6 +862,7 @@ s3://<bucket>/<prefix>/
   jobs/
     sha256/<2 chars>/<hash>                      a file's content, never overwritten
     snapshots/<job>/<UTC>-<8 chars>.json         what one push saw, never overwritten
+    selftest/<UTC>-<8 chars>.json                the selftest's result, never overwritten
 ```
 
 | Command | What it does |
@@ -869,6 +871,8 @@ s3://<bucket>/<prefix>/
 | `fx jobs status` | Which jobs are not saved or changed since their last push; needs no network or key |
 | `fx jobs list` | The jobs on S3 and their snapshots |
 | `fx jobs pull <job>... \| --all [--at <UTC>] [--force]` | Get jobs back, the newest snapshot unless you name a time |
+| `fx selftest push [--dry-run]` | Scan the selftest's result and put it on S3 (with `auto` on, every selftest does this) |
+| `fx selftest pull [--repo <name>] [--at <UTC>] [--force]` | Get the selftest's result back on a machine that lost it |
 
 With `auto` on, a job goes up after `fx pr` and audits after `fx audit-import`, never at a
 gate or a round. A failed upload never fails the step: it is a warning, and `fx status`, the
@@ -890,6 +894,18 @@ that was never pushed is not in a snapshot, because clones are not in `jobs/`, a
 an earlier session cannot be continued. A restored job's paths, setup and ports are this
 machine's. A job already here
 is refused, and `--force` moves it to `jobs/_replaced/`.
+
+**The selftest's result.** `baseline.json` is not in git either, and without it no job starts
+(`next: permissions`, as the base branch was never run through the permission table). With
+`auto` on, every `fx selftest` ends by putting the parts of it that are true of the base commit
+and not of one machine on S3: each repository's base commit, the permission table's base run and
+its mismatches, the scanners' baseline findings and the database schema. Timings, logs, local
+paths and the tools are not pushed. It is scanned like a job: a secret in the result pushes
+nothing, and a schema with one stays on the machine (`held_back`). `fx selftest pull` brings it
+back, and `fx new` does that by itself when `baseline.json` is missing. A repository's part comes
+back only while its base branch is still at the commit it was made on; otherwise, and for timings,
+run `fx selftest` (for that repository: `--repo <name>`). A part this machine already has is kept,
+and `--force` replaces it, keeping the old file in `jobs/_replaced/`.
 
 **What stays behind.** Nothing goes unscanned: without gitleaks, or if it fails, nothing is
 pushed, and a gitleaks too old to open archives is told to upgrade. A file gitleaks finds, or that
@@ -935,8 +951,8 @@ on this machine's own folders, but not who wrote it: anyone holding a key that w
 
 **fx never deletes anything on S3.** Do not set a lifecycle rule on `jobs/sha256/` alone, or
 old snapshots point at files that are gone. There is no client-side encryption: the bucket's own
-is what protects these files. `qa/test-results`, `node_modules` and `baseline.json` are not
-kept, as they can be made again.
+is what protects these files. `qa/test-results` and `node_modules` are not kept, as they can be
+made again, nor the parts of `baseline.json` that belong to one machine.
 
 ## Mobile apps
 
@@ -1692,7 +1708,7 @@ and periodically (`audit`).
   jobs/_reviews/<KEY>-mr<iid>/    each review of a colleague's merge request (git-ignored; on S3 only with include_reviews)
   jobs/_reviews/_ticket-<KEY>/     several merge requests of one ticket, reviewed together (same)
   local/                          files every clone needs, such as .env, and baselines keys (local, git-ignored)
-  baseline.json                   last selftest (local)
+  baseline.json                   last selftest (local; its base results on S3 with a jobs_store)
 <project>-factory-work/<KEY>/<repo>/  the job's own clone of each repository (<KEY>/ alone with one), deleted once its branches are pushed
 <project>-factory-work/_read-<repo>/  a short-lived read-only clone (init, intake, audit; fx code open)
 each project repository           receives only factory/<KEY>-… branches and pull requests

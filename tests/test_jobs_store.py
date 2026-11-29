@@ -1684,7 +1684,8 @@ class LocalNumbersTest(JobsStoreCase):
         self.s3.log.clear()
         write(os.path.join(self.tmp, "issue.md"), "# ABC-1: a thing\n\nDo it\n")
         self.fx("new", "ABC-1", "--issue-file", os.path.join(self.tmp, "issue.md"))
-        self.assertFalse(self.s3.calls("LIST"))
+        # for a number, that is: a machine without baseline.json asks for the selftest's result (#36)
+        self.assertFalse([c for c in self.s3.calls("LIST") if "/selftest/" not in c["key"]])
 
 
 class SameNumberOtherJobTest(PushCase):
