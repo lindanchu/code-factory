@@ -17,7 +17,7 @@ exactly one file, `<job folder>/round-<N>/run.md`.
   count. It takes only a path, so it reaches the sandbox and nothing else.
 - **What a screen shows goes through `fx review ui`,** with a Playwright script you write in the job
   folder that reads `BASE_URL`. It keeps the script, the screenshots and the report, and counts as a
-  call. It runs nothing else. Start the script with `const ui = require(process.env.FACTORY_UI); ui.run(async (t) => { await t.goto('/login'); await t.step('name', async () => { await t.page.fill(...); }); await t.snap('name'); });`: without that harness it writes no report and the call counts as reaching nothing.
+  call. It runs nothing else. Start the script with `const ui = require(process.env.FACTORY_UI); ui.run(async (t) => { await t.goto('/login'); await t.step('name', async () => { await t.page.fill(...); }); await t.snap('name'); });`: without that harness it writes no report and the call counts as reaching nothing. One browser run of the review at a time: while the UI reviewer's run is on, yours waits and says whose it waits for (exit code 75 with `next: wait`: run the same command again), so a sign-in never ends the other's session.
 - **Every preparation goes through `fx review exec`:** creating data, ageing a clock in
   the database, reading a mail from the app's log, stopping a service to see what
   happens. Its `--note` says what it is for. `exec` runs in the sandbox's clone, and it

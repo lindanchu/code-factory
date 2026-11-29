@@ -188,6 +188,14 @@ prompt; Playwright is installed for the factory, not the project):
    `--script <that file> --out <job folder>/round-<N>/ui/own`.
 3. Open the screenshots (Read shows images) and look at them.
 
+**One browser run of the job at a time.** The UX reviewer of this job checks the same app with the same test
+accounts, and an app that keeps one session per account ends the older session when another signs in. The `ui`
+command takes the job's browser turn: while another run of the job is on, yours waits and says whose run it waits
+for; exit code 75 with `next: wait` means run the same command again. Drive the browser only through that command,
+never with `node` or Playwright of your own, so the turn holds. A step that fails with a 401, a lost session or a
+redirect to the login page while the other reviewer of the job was active can be that, not the code: run it again
+once theirs has finished, and report it only if it fails again (say that you ran it twice).
+
 If Playwright or the app is not available, review from the code and say so;
 that alone is not a reason for CHANGES unless a criterion cannot be verified
 any other way.

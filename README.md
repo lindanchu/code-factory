@@ -253,7 +253,13 @@ The rest:
   the first that fails; `checks.md` says which.
 - A user-visible change without a Playwright UI check, or a UI check with a
   failed step, a browser console error, a server error, or an accessibility
-  violation at a blocking level (default: critical and serious).
+  violation at a blocking level (default: critical and serious). A failure the
+  check brings about itself (a request its own `page.route` handler fulfils or
+  aborts, one that fails while it set the page offline, or one it names with
+  `t.expectFailure`) is a note, not a server error. Two browser runs of one job
+  (the UI and the UX reviewer) never drive its app at the same moment: an app
+  that keeps one session per account would end the other's sign-in, so the
+  second waits for the first and says whom it waits for.
 - A screen far from its design, when the UI reviewer finds the code is the cause. The UI check measures each
   screen the spec gives a design code with the auto test's own comparer: element by element against the design
   package, the design drawn with the data the web shows, at the auto test's screen size and thresholds (read from
