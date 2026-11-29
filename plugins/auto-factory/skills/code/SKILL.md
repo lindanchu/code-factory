@@ -79,7 +79,8 @@ them to create a separate repository for the factory (for example
   `size_note`: run `fx sandbox size` and ask with AskUserQuestion how much memory and how
   many CPUs the VM may have. Options: its `options`, the first marked (Recommended) with its
   `suggest.why` (what the VM was measured to use), and say the machine's size
-  (`machine`), the most it can give (`most_gib`) and that the user may type their own.
+  (`machine`), the most it can give (`most_gib`) and that the user may type their own. On
+  Linux and WSL also say its `memory_note`: what the VM touches stays taken from the machine.
   Then `fx sandbox install --memory <GiB> --cpus <n>` with their answer. Its `next:
   ask-restart`: jobs' boxes run in the VM and the new size restarts it; ask whether now
   (their running commands stop, and start again at their next command: then add

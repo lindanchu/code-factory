@@ -11,6 +11,9 @@ images:
 cpus: 4
 memory: "6GiB"
 disk: "60GiB"
+# On QEMU (Linux, WSL) fx starts the VM with a free-page-reporting balloon (QEMU_SYSTEM_<ARCH>: a wrapper of fx's), and the
+# script marked QEMU only below drops its page cache every 5 minutes: QEMU gives this machine back what
+# the VM frees. A VM made before needs fx sandbox reset for both.
 # Nothing of this machine is mounted: a box that got out of its container still finds no key and no file of yours.
 mounts: []
 containerd:
@@ -67,6 +70,32 @@ provision:
     EOF
     docker build -t fx-box /opt/fx-box
     touch /etc/fx-sandbox-ready
+# fx-qemu-only-begin: kept on QEMU (Linux and WSL), left out on macOS by fx sandbox install (SANDBOX_BALLOON in fx)
+- mode: system
+  script: |
+    #!/bin/bash
+    # at every start: the page cache dropped every 5 minutes. fx starts the VM with a free-page-reporting balloon,
+    # which gives this machine back the memory the VM frees, but not its page cache: without this QEMU keeps all of it.
+    set -eu -o pipefail
+    cat > /etc/systemd/system/fx-drop-caches.service <<'DCEOF'
+    [Unit]
+    Description=fx: drop the page cache, so the balloon gives that memory back to the machine
+    [Service]
+    Type=oneshot
+    ExecStart=/bin/sh -c 'sync; echo 1 > /proc/sys/vm/drop_caches'
+    DCEOF
+    cat > /etc/systemd/system/fx-drop-caches.timer <<'DCEOF'
+    [Unit]
+    Description=fx: drop the page cache every 5 minutes
+    [Timer]
+    OnBootSec=5min
+    OnUnitActiveSec=5min
+    [Install]
+    WantedBy=timers.target
+    DCEOF
+    systemctl daemon-reload
+    systemctl enable --now fx-drop-caches.timer
+# fx-qemu-only-end
 probes:
 - script: |
     #!/bin/bash

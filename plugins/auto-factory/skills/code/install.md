@@ -65,6 +65,13 @@ project's host (GitHub or GitLab) and whether UI checks are on.
      on WSL restart it (`wsl --shutdown`, which also ends this session) and run it yourself.
    - `ok` with a `size_note`: what fx measured suggests another size, or none was chosen yet: ask
      as in SKILL.md (**The sandbox's size**).
+   - Linux and WSL (QEMU): the output has a `memory_note`. Tell the user plainly that whatever memory
+     the VM touches stays taken from this machine, up to the VM's whole size, unless its balloon gives
+     it back, so its size should be what it needs, not the most the machine allows. fx starts the VM
+     with the balloon, and the VM drops its page cache every 5 minutes. `balloon` or
+     `page_cache_drop` "off" (a VM made before): `fx sandbox reset` when no job's box runs in it, with
+     the user's yes. A VM started by hand (`limactl start fx-sandbox`) has no balloon: let fx start it
+     (`fx sandbox install`).
    - After the machine (or WSL) restarts, the VM is stopped: a review or a job starts it again when
      it needs it (about a minute), from a terminal that can use `/dev/kvm`; one that cannot says so
      and stops before anything runs.

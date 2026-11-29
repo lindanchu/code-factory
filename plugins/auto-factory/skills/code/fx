@@ -14680,6 +14680,18 @@ def capacity_data(ctx=None):
         notes.append("%d container(s) of clones that are gone or of jobs that are over still run and hold %d MB: `%s "
                      "cleanup --stale` lists them, and stops them with --yes" % (
                          len(res["left_running"]), sum(c["memory_mb"] for c in res["left_running"]), FX_CMD))
+    vm = sandbox_vm_process()
+    if vm and "host_mb" in res["room"]:
+        # the sandbox VM by name in others (#43): on QEMU without a balloon it held nearly its whole size for hours
+        held = round(min(float(vm["memory_mb"]), acc["host_mb"]["others"]), 1)
+        res["room"]["host_mb"]["others_sandbox_vm"] = held
+        res["sandbox_vm"] = vm
+        if held >= 1024:
+            procs = ", ".join(sorted({x["program"] for x in vm["processes"]}))
+            notes.append("of others_use, the sandbox VM's process (%s) holds %d MB of this machine's memory%s%s" % (
+                procs, held, ": a step that waits for the machine's memory waits for it too" if waiting else "",
+                "; it has no balloon, so every bit of memory the VM touched stays taken: fx sandbox reset gives it one "
+                "(when no job's box runs in it)" if vm.get("balloon") is False else ""))
     if not measured:
         notes.append("no step was measured on this machine yet: until one was, each counts as a share of the machine")
     if host["total_mb"] <= 0:
@@ -24767,7 +24779,8 @@ SANDBOX_INSTALL = {
         "sudo usermod -aG kvm $USER, then a new terminal (WSL: wsl --shutdown in Windows, then open it again)",
     ],
     "after a restart": "a review or a job starts the VM again when it needs it, from a terminal that can use /dev/kvm "
-                       "(or limactl start fx-sandbox)",
+                       "(or fx sandbox install; started by hand, limactl start fx-sandbox, it has no balloon on Linux "
+                       "and keeps every bit of memory it touched)",
 }
 
 
@@ -24953,6 +24966,7 @@ def sandbox_size_offer(vm=None):
     return {"machine": m, "vm": vm, "chosen": chosen, "history": hist, "suggest": suggest, "change": change,
             "options": options[:3], "most_gib": cap, "machine_keeps_gib": keep,
             "outside_the_vm_gib": round(outside, 1) if outside else None,
+            **({"memory_note": sandbox_memory_words()} if sandbox_qemu() else {}),
             "ask": "ask the person how much of this machine the sandbox VM may have (the options, or their own "
                    "number), then fx sandbox install --memory <GiB> --cpus <n>"}
 
@@ -25026,7 +25040,8 @@ def sandbox_resize(size, restart, asked=True):
             subprocess.run(["limactl", "stop", SANDBOX_VM], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                            timeout=600)
         p = subprocess.run(["limactl", "edit", "--tty=false", "--memory", str(to["memory_gib"]), "--cpus",
-                            str(to["cpus"]), SANDBOX_VM], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=300)
+                            str(to["cpus"]), SANDBOX_VM], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=300,
+                           env=sandbox_start_env())
     except (OSError, subprocess.TimeoutExpired) as e:
         p = subprocess.CompletedProcess([], 1, str(e).encode(), b"")
     if p.returncode != 0:
@@ -25147,11 +25162,136 @@ def command_label(cmd):
     return " ".join(os.path.basename(w) for w in words[:3])[:60]
 
 
+# The VM gives memory back on QEMU (#43). On Linux and WSL Lima runs the VM with QEMU, which keeps every page the VM
+# ever touched, page cache included: after a few hours its process held nearly the VM's whole size while the boxes in
+# it used a fraction, fx capacity (rightly) counted that as others, and every step that needed this machine's memory
+# waited for hours. Lima starts QEMU without a balloon and has no setting for more QEMU arguments, but takes the QEMU
+# program from QEMU_SYSTEM_<ARCH>: fx points it at a wrapper in its state folder, which adds a balloon with free-page
+# reporting to the real start (the one with -pidfile) and passes Lima's probes (-version, -accel help...) through as
+# they are. Every start fx makes sets it (install, reset, a stopped VM started for a job or a review); a VM started by
+# hand (limactl start) has no balloon until fx starts it again. Free-page reporting returns free pages, not the page
+# cache: the VM drops its cache every 5 minutes (a systemd timer, the fx-qemu-only part of fx-sandbox.yaml, provisioned
+# at every start so reset keeps it). A VM made before has neither until fx sandbox reset. Nothing of this on macOS:
+# Lima runs the VM with Apple's vz there.
+SANDBOX_BALLOON = "virtio-balloon-pci,free-page-reporting=on"
+SANDBOX_QEMU_ONLY = re.compile(r"(?ms)^# fx-qemu-only-begin.*?^# fx-qemu-only-end[^\n]*\n")
+SANDBOX_DROP_CACHES = "fx-drop-caches.timer"
+SANDBOX_QEMU_WRAPPER = """#!/bin/sh
+# fx (sandbox, #43): Lima's QEMU, with a balloon that gives back to this machine the memory the VM frees. Only the VM's
+# start (Lima passes -pidfile) gets it, and only when Lima did not add one; its probes go through as they are.
+start=; balloon=
+for a in "$@"; do
+  case "$a" in
+    -pidfile) start=1 ;;
+    *virtio-balloon*) balloon=1 ;;
+  esac
+done
+if [ -n "$start" ] && [ -z "$balloon" ]; then
+  exec %(real)s "$@" -device %(device)s
+fi
+exec %(real)s "$@"
+"""
+
+
+def sandbox_qemu():
+    """Whether Lima runs the sandbox VM with QEMU on this machine: on Linux and WSL. Never on macOS (vz)."""
+    return sys.platform.startswith("linux")
+
+
+def sandbox_qemu_arch():
+    """The QEMU_SYSTEM_<ARCH> suffix of this machine's VM (the VM has this machine's architecture), None when unknown."""
+    return {"x86_64": "X86_64", "amd64": "X86_64", "aarch64": "AARCH64", "arm64": "AARCH64"}.get(
+        (platform.machine() or "").lower())
+
+
+def sandbox_start_env():
+    """The environment for a limactl command that starts the sandbox VM: on QEMU, this one with QEMU_SYSTEM_<ARCH>
+    pointing at fx's wrapper (written again each time: the real QEMU may have moved); None (as it is) on macOS, and
+    whenever the wrapper cannot be: the person's own QEMU_SYSTEM_<ARCH>, no QEMU found, a state folder whose path Lima
+    would split. Never stops a start."""
+    if not sandbox_qemu():
+        return None
+    arch = sandbox_qemu_arch()
+    if not arch:
+        return None
+    key = "QEMU_SYSTEM_" + arch
+    wrapper = os.path.join(state_dir(), "qemu-system-%s" % arch.lower())
+    if os.environ.get(key) and os.environ[key] != wrapper:
+        return None  # the person's own QEMU: Lima runs it as they said
+    if re.search(r"[\s'\"\\]", wrapper):
+        return None  # Lima splits the variable's value like a shell
+    real = shutil.which("qemu-system-%s" % arch.lower())
+    if not real or os.path.realpath(real) == os.path.realpath(wrapper):
+        return None
+    text = SANDBOX_QEMU_WRAPPER % {"real": shlex.quote(real), "device": SANDBOX_BALLOON}
+    try:
+        if read(wrapper, "") != text:
+            write_atomic(wrapper, text)
+        os.chmod(wrapper, 0o755)
+    except OSError:
+        return None
+    return dict(os.environ, **{key: wrapper})
+
+
+def sandbox_vm_process():
+    """The sandbox VM's processes on this machine, what fx capacity counts in others: QEMU (Linux, WSL) and Lima's
+    limactl for it. {memory_mb, processes [{pid, program, memory_mb}], balloon (QEMU started with one; None without
+    QEMU)}, or None when the VM does not run here."""
+    if os.environ.get("FACTORY_FAKE_MACHINE"):
+        return None
+    procs, balloon = [], None
+    for line in (try_out(["ps", "-axo", "pid=,rss=,args="], timeout=20) or "").splitlines():
+        p = line.split(None, 2)
+        if len(p) < 3 or not p[0].isdigit() or not p[1].isdigit() or SANDBOX_VM not in p[2]:
+            continue
+        argv0 = os.path.basename(p[2].split()[0])
+        if argv0.startswith("qemu-system"):
+            balloon = bool(balloon) or "virtio-balloon" in p[2]
+        elif argv0 != "limactl" or " shell " in " %s " % p[2]:
+            continue  # a limactl shell is a command in the VM, not the VM
+        procs.append({"pid": int(p[0]), "program": argv0, "memory_mb": round(int(p[1]) / 1024)})
+    if not procs:
+        return None
+    return {"memory_mb": sum(x["memory_mb"] for x in procs), "processes": procs, "balloon": balloon}
+
+
+def sandbox_memory_words(vm=None):
+    """On QEMU: whether what the VM touches stays taken from this machine, in words (fx sandbox install, status). None
+    on macOS. vm: sandbox_vm_process(), when read."""
+    if not sandbox_qemu():
+        return None
+    said = ("on QEMU (Linux, WSL) whatever memory the VM touched stays taken from this machine, up to its whole size, "
+            "unless its balloon gives it back")
+    if vm and vm.get("balloon"):
+        return said + ": it runs with one (free-page reporting), and drops its page cache every 5 minutes"
+    if vm and vm.get("balloon") is False:
+        return (said + ": it runs without one, so count its whole size as taken. fx sandbox reset gives it one (it "
+                       "makes the VM again: when no job's box runs in it)")
+    return said + "; fx starts it with one (a VM made before needs fx sandbox reset)"
+
+
+def sandbox_balloon_status():
+    """fx sandbox status and install on QEMU: {balloon, page_cache_drop}, each "on" or what turns it on."""
+    vm = sandbox_vm_process()
+    res = {"balloon": "on (free-page reporting)" if vm and vm.get("balloon") else
+           "off: the VM keeps every bit of memory it touched; fx sandbox reset (when no job's box runs) gives it one"
+           if vm and vm.get("balloon") is False else None}
+    try:
+        p = vm_run(["systemctl", "is-active", SANDBOX_DROP_CACHES], timeout=60, merge=False)
+        res["page_cache_drop"] = ("on (every 5 minutes)" if vm_text(p).strip() == "active" else
+                                  "off: fx sandbox reset adds it (a VM made before)")
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    return {k: v for k, v in res.items() if v}
+
+
 def sandbox_template(size=None):
     """The VM's Lima template with the Playwright and axe-core versions fx pins, and the size it is to have
-    (sandbox_size), in a temporary file."""
+    (sandbox_size), in a temporary file. The page-cache timer (fx-qemu-only) only on QEMU."""
     text = read(os.path.join(SKILL_DIR, "sandbox", "fx-sandbox.yaml"), "") or ""
     text = text.replace("{PLAYWRIGHT}", PLAYWRIGHT_VERSION).replace("{AXE}", AXE_CORE_VERSION)
+    if not sandbox_qemu():
+        text = SANDBOX_QEMU_ONLY.sub("", text)
     if size:
         text = re.sub(r"(?m)^cpus: .*$", "cpus: %d" % size["cpus"], text)
         text = re.sub(r"(?m)^memory: .*$", 'memory: "%sGiB"' % size["memory_gib"], text)
@@ -25182,8 +25322,8 @@ def sandbox_state():
     if not vm:
         return False, "the sandbox VM %s does not exist: fx sandbox install" % SANDBOX_VM
     if vm.get("status") != "Running":
-        return False, ("the sandbox VM %s is %s: a review or a job starts it when it needs it (or limactl start %s)"
-                       % (SANDBOX_VM, vm.get("status") or "not running", SANDBOX_VM))
+        return False, ("the sandbox VM %s is %s: a review or a job starts it when it needs it (or fx sandbox install)"
+                       % (SANDBOX_VM, vm.get("status") or "not running"))
     try:
         if vm_run(["test", "-f", SANDBOX_READY], timeout=60).returncode != 0:
             return False, "the sandbox VM is still being set up, or its set-up failed: fx sandbox install"
@@ -25256,7 +25396,7 @@ def sandbox_up():
             return ok, why
         try:
             p = subprocess.run(["limactl", "start", "--tty=false", SANDBOX_VM], stdout=subprocess.DEVNULL,
-                               stderr=subprocess.PIPE, timeout=900)
+                               stderr=subprocess.PIPE, timeout=900, env=sandbox_start_env())
         except (OSError, subprocess.TimeoutExpired) as e:
             return False, "%s; starting it failed: %s" % (why, e)
         if p.returncode != 0:
@@ -26459,6 +26599,8 @@ def cmd_sandbox(ctx, a):
             if opts:
                 res["disk_flushes"] = "off" if "nobarrier" in opts.split(",") else "on (turned off before the next box)"
             res["auto_restarts"] = sandbox_restarts_words()
+            if sandbox_qemu():
+                res.update(sandbox_balloon_status())
         if older:
             res["boxes_with_older_allow"] = older
             res["note"] = ("these jobs' boxes were made with an older sandbox.allow: their next install (fx run --job "
@@ -26501,7 +26643,7 @@ def cmd_sandbox(ctx, a):
                 p = subprocess.run(["limactl", "create", "--name", SANDBOX_VM, "--tty=false", sandbox_template(size)])
                 if p.returncode != 0:
                     raise NoSandbox("limactl create failed (exit %d)" % p.returncode, code=3)
-            p = subprocess.run(["limactl", "start", "--tty=false", SANDBOX_VM])
+            p = subprocess.run(["limactl", "start", "--tty=false", SANDBOX_VM], env=sandbox_start_env())
             if p.returncode != 0:
                 raise NoSandbox("limactl start failed (exit %d): limactl shell %s, then sudo tail "
                                 "/var/log/cloud-init-output.log" % (p.returncode, SANDBOX_VM), code=3)
@@ -26514,6 +26656,10 @@ def cmd_sandbox(ctx, a):
                "next": "go on" if ok else "fix what fx said"}
         if resized:
             res.update(resized)
+        if sandbox_qemu():
+            res["memory_note"] = sandbox_memory_words(sandbox_vm_process())
+            if ok and not os.environ.get("FACTORY_FAKE_MACHINE"):
+                res.update(sandbox_balloon_status())
         out(res)
         if not ok:
             sys.exit(3)
@@ -31694,7 +31840,10 @@ def build_parser():
     s.set_defaults(fn=cmd_limits)
     s = sub.add_parser("sandbox", help="the sandbox VM where merge requests and jobs run: status, size (what fx "
                                        "suggests for it, from what it used), install, reset, clean, host (a job on "
-                                       "this machine, on the person's word), box --recreate (one job's box anew)")
+                                       "this machine, on the person's word), box --recreate (one job's box anew). "
+                                       "On Linux and WSL (QEMU) fx starts the VM with a memory balloon and it drops "
+                                       "its page cache every 5 minutes, so it gives back what it frees: a VM made "
+                                       "before needs reset")
     s.add_argument("action", choices=["status", "size", "install", "reset", "clean", "host", "box"])
     s.add_argument("--job", help="host: the job that runs on this machine; box: the job whose box")
     s.add_argument("--recreate", action="store_true", help="box: delete the job's box and make it again, with each "

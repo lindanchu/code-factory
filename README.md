@@ -654,6 +654,18 @@ enforces itself, not one a setting has to remember:
     of memory, in `fx sandbox status` and in `fx doctor`; `fx sandbox size` shows it with the
     history. The VM's size changes only on your answer (it restarts the VM: with jobs' boxes
     running, only with `--restart`).
+  - On Linux and in WSL, Lima runs the VM with QEMU, which keeps every bit of memory the VM touched
+    (its page cache too), up to the VM's whole size, unless a balloon gives it back. So fx starts the VM
+    with a free-page-reporting balloon. Lima has no setting for that, so fx points `QEMU_SYSTEM_X86_64`
+    (`QEMU_SYSTEM_AARCH64`) at a small wrapper in its state folder that adds the balloon to the VM's start
+    and nothing else. Every start fx makes uses it (install, reset, a review's or a job's start of a
+    stopped VM). A VM you start yourself with `limactl start fx-sandbox` has no balloon until fx starts it
+    again. Inside the VM a timer drops the page cache every 5 minutes, since the balloon only gives back
+    free memory. `fx sandbox install` and `status` say whether both are on (`balloon`,
+    `page_cache_drop`); a VM made before this needs `fx sandbox reset` for both. Until it has them,
+    count the VM's whole size as taken from the machine. `fx capacity` names the VM's process in
+    `others_use` (`others_sandbox_vm`, `sandbox_vm`), so you can see when a step waits behind it. Nothing
+    changes on macOS, where Lima runs the VM with Apple's own virtualization.
 - Inside it, each review is its own box (a Sysbox container) with its own files, Docker (so a compose
   stack works as it does here), database, volumes and network, deleted when the review ends. Boxes do
   not see each other and share no writable cache. The clone and the factory's scripts are copied in at
