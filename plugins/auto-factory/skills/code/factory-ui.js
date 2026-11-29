@@ -51,6 +51,11 @@
 //     }
 //   });
 //
+// A check that shows a failure state answers the page's own requests itself: `t.page.route(url, (r) => r.fulfill({ status:
+// 500 }))` or `r.abort('internetdisconnected')` (t.context.route too), or `t.context.setOffline(true)`. Those requests
+// are recorded as `injected` and fx keeps them as notes, not blocking failures. `t.expectFailure(urlOrRegex, body?)`
+// names any other failure the check brings about on purpose.
+//
 // t.design(code, opts) is the auto test's comparer: the page as a user sees it now, element by element, against the
 // design page of state `code`, drawn with the data the page shows (read by the project's own profile, which also
 // takes `opts`). It runs at the auto test's screen size and with its thresholds. FACTORY_UI_DESIGN, written by fx,
@@ -175,8 +180,60 @@ async function run(fn) {
       browser, base, variant: variant || 'web', desktop: null, ipc: null,
       url: (p) => (/^https?:|^file:/.test(p) ? p : t.base + (p.startsWith('/') ? p : '/' + p)),
     };
+    // What the check brings about itself (issue #42): a request its own route handler answered (route.fulfill or
+    // route.abort, through t.page.route or t.context.route), one that failed while the check had set the context
+    // offline (setOffline(true)), or one named by t.expectFailure. It is recorded with `injected` (route, offline or
+    // expected), and fx keeps it as a note instead of a blocking request failure.
+    const injected = new WeakSet();
+    const expected = [];
+    const net = { offline: false, onlineAt: 0 };
+    const injectedWhy = (r, failure) => {
+      if (injected.has(r)) return 'route';
+      if (failure && (net.offline || (Date.now() - net.onlineAt < 3000 && /INTERNET_DISCONNECTED/.test(failure)))) return 'offline';
+      if (expected.some((m) => m(r.url()))) return 'expected';
+      return null;
+    };
+    const handlers = new WeakMap();   // the check's route handler -> the one Playwright was given
+    const ownHandler = (h) => {
+      if (typeof h !== 'function') return h;
+      if (!handlers.has(h)) {
+        handlers.set(h, function (route, ...rest) {
+          for (const m of ['fulfill', 'abort']) {
+            const orig = route[m];
+            if (typeof orig !== 'function' || orig.byFactory) continue;
+            const mine = function (...args) { injected.add(route.request()); return orig.apply(route, args); };
+            mine.byFactory = true;
+            route[m] = mine;
+          }
+          return h.call(this, route, ...rest);
+        });
+      }
+      return handlers.get(h);
+    };
+    const watchRoutes = (o) => {   // a page or a context: the check's routes go to Playwright as they are, but seen
+      if (!o || o.factoryRoutes) return;
+      o.factoryRoutes = true;
+      const route = o.route.bind(o);
+      const unroute = o.unroute.bind(o);
+      o.route = (url, handler, opts) => route(url, ownHandler(handler), opts);
+      o.unroute = (url, handler) => unroute(url, handler ? (handlers.get(handler) || handler) : handler);
+    };
+    const watchOffline = (c) => {
+      if (!c || c.factoryOffline) return;
+      c.factoryOffline = true;
+      const setOffline = c.setOffline.bind(c);
+      c.setOffline = async (offline) => {
+        if (offline) net.offline = true;
+        try {
+          return await setOffline(offline);
+        } finally {
+          if (!offline && net.offline) { net.offline = false; net.onlineAt = Date.now(); }
+        }
+      };
+    };
     const attachPage = (p) => {
       page = t.page = p;
+      watchRoutes(p);
       p.on('console', (m) => {
         if (m.type() === 'error') report.console.push(Object.assign({ text: m.text(), url: p.url() }, variant ? { variant } : {}));
       });
@@ -186,12 +243,17 @@ async function run(fn) {
         const f = r.failure();
         if (f && /ERR_ABORTED/.test(f.errorText)) return; // navigation away, not an error
         if (D && D.isIpcUrl(r.url())) return;              // Tauri's IPC: in report.ipc, not a request of the page
-        report.requests.push(Object.assign({ url: r.url(), method: r.method(), failure: f ? f.errorText : 'failed' }, variant ? { variant } : {}));
+        const failure = f ? f.errorText : 'failed';
+        const why = injectedWhy(r, failure);
+        report.requests.push(Object.assign({ url: r.url(), method: r.method(), failure }, why ? { injected: why } : {},
+                                           variant ? { variant } : {}));
       });
       p.on('response', (r) => {
         if (r.status() >= 400 && !(D && D.isIpcUrl(r.url()))) {
+          const why = injectedWhy(r.request(), null);
           report.requests.push(Object.assign({ url: r.url(), method: r.request().method(), status: r.status(),
-                                               blocking: r.status() >= blockStatus }, variant ? { variant } : {}));
+                                               blocking: !why && r.status() >= blockStatus }, why ? { injected: why } : {},
+                                             variant ? { variant } : {}));
         }
       });
       if (isApp) D.recordIpc(p, (call) => t.ipc.log.add(call));
@@ -215,6 +277,8 @@ async function run(fn) {
         return;
       }
       context = t.context = session.context;
+      watchRoutes(context);
+      watchOffline(context);
       t.browser = session.browser;
       t.base = new URL(session.page.url()).origin;
       t.ipc = D.ipcOfApp(report, () => page);
@@ -225,6 +289,8 @@ async function run(fn) {
     } else {
       context = t.context = await browser.newContext({ viewport: { width: viewports[0][0], height: viewports[0][1] } });
       if (isDesktop) t.ipc = await D.attach(context, report, desktop, () => page, t);
+      watchRoutes(context);   // after the harness's own set-up: only what the check does is the check's
+      watchOffline(context);
       attachPage(await context.newPage());
     }
     // t.restart(): the app closed and opened again with its data kept; a page is loaded again
@@ -240,6 +306,17 @@ async function run(fn) {
     const axe = axePath();
     let axeSource = null;
     Object.assign(t, {
+      // A failure the check brings about in a way the harness cannot see (a service worker, a second context, a stopped
+      // server): requests whose URL contains `match` (a string) or matches it (a RegExp) are noted, not blocking. With
+      // `body`, only while it runs; without, until the returned function is called.
+      expectFailure(match, body) {
+        const re = match instanceof RegExp ? new RegExp(match.source, match.flags.replace(/[gy]/g, '')) : null;
+        const test = (u) => (re ? re.test(u) : u.includes(String(match)));
+        expected.push(test);
+        const stop = () => { const i = expected.indexOf(test); if (i >= 0) expected.splice(i, 1); };
+        if (typeof body !== 'function') return stop;
+        return (async () => { try { return await body(); } finally { stop(); } })();
+      },
       async goto(p, opts) {
         const res = await page.goto(t.url(p), Object.assign({ waitUntil: 'networkidle' }, opts || {}));
         if (res && !report.document) {
@@ -416,6 +493,7 @@ async function runMobile(fn) {
     back: () => A.back(app), restart: () => A.restart(app), background: (s) => A.background(app, s),
     openLink: (u) => A.openLink(app, u), answerPermission: (allow, ms) => A.answerPermission(app, allow, ms),
     reset: () => A.reset(app),
+    expectFailure: (match, body) => (typeof body === 'function' ? body() : () => {}),   // an app's requests are not recorded
     async snap(name, opts) {
       const file = path.join(shots, `${slug(name)}-${device.key}.png`);
       fs.writeFileSync(file, await A.shot(app));

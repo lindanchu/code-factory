@@ -384,7 +384,18 @@ and say so under "UI check" in the report):
   `t.page.context().setOffline(true)`, a server error, a refusal or a slow
   answer by answering the page's own request yourself (`t.page.route`), a
   missing right by logging in as the scenario's user who lacks it. A state
-  that only shows as an empty or frozen screen is not built.
+  that only shows as an empty or frozen screen is not built. What you bring
+  about this way is not counted against the check: a request your
+  `t.page.route` or `t.context.route` handler fulfils (`route.fulfill({ status:
+  500 })`) or aborts (`route.abort('internetdisconnected')`), and one that
+  fails while you set the context offline, are recorded as injected and kept
+  as notes, not as blocking request failures. Bring them about on `t.page`,
+  in the harness's own tab, so their screenshots are in the report. A failure
+  you cause in a way the harness cannot see (a second context, a service
+  worker, a server you stop) is named with `t.expectFailure(urlOrRegex, async
+  () => { ... })` around the steps that cause it (or `const stop =
+  t.expectFailure(...)`, then `stop()`). Every other failed request or 5xx
+  still blocks.
 - **Every text** is the spec's `## UI text`, character by character, where it
   says: on the control, as a placeholder, only as a tooltip or an accessible
   name, or as a message. A text with a number has its form for one and for

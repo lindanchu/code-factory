@@ -17938,6 +17938,10 @@ def desktop_app_run(ctx, job, script, out_dir, conf, env, report_path):
         return {"skipped": "the real app could not be run here: %s" % e}
 
 
+INJECTED_WORDS = {"route": "answered by the check's own route handler", "offline": "the check had set the page offline",
+                  "expected": "expected by the check: t.expectFailure"}
+
+
 def ui_judge(ctx, rep_):
     block_a11y = set(ctx.c("ui_checks.a11y_block", ["critical", "serious"]) or [])
     if rep_.get("browser_missing"):
@@ -17956,8 +17960,10 @@ def ui_judge(ctx, rep_):
     if ctx.c("ui_checks.block_on_console_errors", True):
         for c in rep_.get("console", [])[:10]:
             blocking.append("%sbrowser console error on %s: %s" % (way(c), c.get("url"), c.get("text", "")[:200]))
+    # A request the check answered itself (its route handler fulfilled or aborted it, the context was offline by the
+    # check's own setOffline, or t.expectFailure named it) shows a state the check brought about: a note (issue #42).
     for r in rep_.get("requests", []):
-        if r.get("blocking") or r.get("failure"):
+        if (r.get("blocking") or r.get("failure")) and not r.get("injected"):
             blocking.append("%srequest %s %s -> %s" % (way(r), r.get("method"), r.get("url"), r.get("status") or r.get("failure")))
     ipc, desk = rep_.get("ipc") or {}, rep_.get("desktop") or {}
     real = desk.get("real") or {}
@@ -17981,7 +17987,10 @@ def ui_judge(ctx, rep_):
     notes = ["accessibility (%s) %s on %s" % (v.get("impact"), v.get("id"), v.get("page"))
              for v in rep_.get("a11y", []) if v.get("impact") not in block_a11y]
     notes += ["%srequest %s %s -> %s" % (way(r), r.get("method"), r.get("url"), r.get("status"))
-              for r in rep_.get("requests", []) if not r.get("blocking") and not r.get("failure")]
+              for r in rep_.get("requests", []) if not r.get("blocking") and not r.get("failure") and not r.get("injected")]
+    notes += ["%srequest %s %s -> %s (%s)" % (way(r), r.get("method"), r.get("url"), r.get("status") or r.get("failure"),
+                                              INJECTED_WORDS.get(r.get("injected"), "answered by the check itself"))
+              for r in rep_.get("requests", []) if r.get("injected")]
     notes += ["desktop: %s" % n for n in desk.get("notes") or []]
     if real.get("skipped"):
         notes.append("desktop: the real app was not run: %s" % real["skipped"][:300])
