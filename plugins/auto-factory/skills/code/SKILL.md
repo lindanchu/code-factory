@@ -502,7 +502,8 @@ goes on from its gate once the fixes are merged.
 
 The permission table says, for every route of the app, which kind of user may call it (not logged in, each role, an
 API key) and on whose data. The gate calls the cells of the rows the job's change can reach (every row when it
-touches a layer every route goes through; `permissions.scope`), on the job's own test stack, reads and writes, and
+touches a layer every route goes through; `permissions.scope`; a change to route files alone, by the routes it changes
+in the `routes` command's list against the merge-base's), on the job's own test stack, reads and writes, and
 checks that
 a refusal looks like one and leaves the data unchanged, that an allowed write changes it, and that a refused id
 answers like one that exists nowhere. `fx selftest` runs it on the base branch, so the gate tells what the job brings

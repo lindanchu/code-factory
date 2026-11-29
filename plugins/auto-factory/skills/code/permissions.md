@@ -81,7 +81,10 @@ them when they run.
 ```
 
 - `routes`: a command that prints every route, as JSON (Laravel's `--json`, or a list of `"METHOD /path"`) or one
-  `METHOD /path` per line. It runs in the app's folder with the app's environment, like every command here.
+  `METHOD /path` per line. It runs in the app's folder with the app's environment, like every command here. Prefer
+  JSON objects with `method`, `uri`, `action`, `name` and `middleware`: a job that changes only route files is then
+  judged by the routes it changes (this list with the merge-base's route files against the job's), and the gate calls
+  only their rows; without each route's middleware, or with the routes cached, such a job calls the whole table.
 - `who`: each kind of user. `login` like the scanner's saved login (a command that prints the header's value last, the
   header, a check page that answers 2xx with it; login.md), `null` for the user who is not logged in. `deny`: what a
   refusal looks like to this user (`status`, and `location` for a redirect); `same_as_missing: true` when the app

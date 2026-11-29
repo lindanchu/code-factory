@@ -10586,17 +10586,22 @@ def perm_cmd(rctx, job, cmd, what, timeout=300):
     return r.stdout or ""
 
 
+def perm_route_keys(methods, path):
+    """The keys ("METHOD /path") of one route the routes command printed: HEAD and OPTIONS go with the other methods."""
+    ms = [m.strip().upper() for m in re.split(r"[|,\s]+", str(methods)) if m.strip()]
+    if len(ms) > 1:
+        ms = [m for m in ms if m not in ("HEAD", "OPTIONS")] or ms
+    return ["%s %s" % (m, perm_route_norm(path)) for m in ms]
+
+
 def perm_routes_parse(text):
     """The routes a routes command printed: JSON (a list of objects with method(s) and uri or path, or of "METHOD
     /path" strings), else one "METHOD /path [action]" per line. {"METHOD /path": action}; HEAD goes with its GET."""
     found = {}
 
     def add(methods, path, action=""):
-        ms = [m.strip().upper() for m in re.split(r"[|,\s]+", str(methods)) if m.strip()]
-        if len(ms) > 1:
-            ms = [m for m in ms if m not in ("HEAD", "OPTIONS")] or ms
-        for m in ms:
-            found["%s %s" % (m, perm_route_norm(path))] = str(action or "")
+        for key in perm_route_keys(methods, path):
+            found[key] = str(action or "")
     try:
         data = json.loads(text)
     except ValueError:
@@ -11103,11 +11108,30 @@ PERM_CONFIG_PATHS = ["config/*", "*/config/*", "conf/*", "*/conf/*"]  # followed
 PERM_KEY_RE = re.compile(r"""['"]?([A-Za-z_][A-Za-z0-9_-]*)['"]?\s*(?:=>|:|=)""")
 PERM_WALK_DEPTH = 2     # how many steps from a changed file to the files that use it
 PERM_WALK_MAX = 400     # files reached past which fx stops following and calls the whole table
+# A change to a route file made the whole table run (910 cells, 400 s) when it changed one route's middleware (#52).
+# When the route files are the only shared files a job changes, the gate compares the app's route list with them as
+# the job has them and as the merge-base has them (perm_route_diff), and calls the rows of the routes that differ.
+PERM_ROUTE_PATHS = ["route*", "*/route*", "*urls.py"]  # the files of PERM_REGISTRY_PATHS that declare routes
+PERM_ROUTE_DIFF_MAX = 0.3  # past this share of the routes differing (a group's prefix or middleware): the whole table
+PERM_ROUTE_CACHE_PATHS = ["bootstrap/cache/routes*.php"]  # a route cache: the routes command reads it, not the files
+PERM_ANON_ACTION_RE = re.compile(r"(?i)^\s*$|\bclosure\b|\banonymous\b|<lambda>|^function\b|=>")  # no handler name
+PERM_ROUTE_WORDS = {"route", "routes", "router", "routers", "routing", "url", "urls", "api", "web", "index", "app",
+                    "main", "src", "lib", "http"}  # a route file's name or folder that names no handler
+ROUTE_SWAP = "fx-route-swap"  # in the clone's git folder while its route files are the merge-base's (route_swap_*)
 
 
 def perm_path_match(path, globs):
     low = path.lower()
     return any(fnmatch.fnmatch(low, g.lower()) or fnmatch.fnmatch(os.path.basename(low), g.lower()) for g in globs)
+
+
+def perm_route_file(path):
+    """A file that declares routes and nothing else every request goes through: a route file of the app or of one of
+    its modules (routes/api.php, Modules/Account/Routes/web.php, blog/urls.py), not a provider, a middleware or a
+    setting that happens to have route in its name (RouteServiceProvider, routes.config.js)."""
+    others = [g for g in PERM_REGISTRY_PATHS if g not in PERM_ROUTE_PATHS]
+    return perm_path_match(path, PERM_ROUTE_PATHS) and not perm_path_match(path, PERM_LAYER_PATHS) and \
+        not perm_path_match(path, others)
 
 
 def perm_ignored(path, extra=()):
@@ -11139,16 +11163,18 @@ def scan_full_asked():
     return os.environ.get("FX_SCAN_FULL") == "1"
 
 
-def change_reach(rctx, view):
+def change_reach(rctx, view, routes=False):
     """What of the code a job's change can reach, for the scans of its running app (perm_scope, zap_scope):
-    {kind: "full" | "affected", why, changed, code, reached, names}. Full: fx gate --full (FX_SCAN_FULL=1); a change
-    to a layer every request goes through or to a file that names every route (permissions.full_paths, else
-    PERM_LAYER_PATHS and PERM_REGISTRY_PATHS); a change that reaches such a layer (a service the auth middleware
-    calls); a config key nothing in the project reads (the framework or a library does); or a change fx cannot follow.
-    Affected: the changed files of the code (documents, tests and images reach nothing: perm_ignored), the files that
-    use them (git grep -w of their names, PERM_WALK_DEPTH steps; a config file by the keys it changed), and their
-    names. A route file or a provider that names a changed class is reached but not followed: naming a class is not
-    calling it."""
+    {kind: "full" | "affected", why, changed, code, reached, names, route_files}. Full: fx gate --full
+    (FX_SCAN_FULL=1); a change to a layer every request goes through or to a file that names every route
+    (permissions.full_paths, else PERM_LAYER_PATHS and PERM_REGISTRY_PATHS); a change that reaches such a layer (a
+    service the auth middleware calls); a config key nothing in the project reads (the framework or a library does); or
+    a change fx cannot follow. Affected: the changed files of the code (documents, tests and images reach nothing:
+    perm_ignored), the files that use them (git grep -w of their names, PERM_WALK_DEPTH steps; a config file by the keys
+    it changed), and their names. A route file or a provider that names a changed class is reached but not followed:
+    naming a class is not calling it. routes: when the route files (perm_route_file) are the only shared files the job
+    changes, they are left to the caller (route_files), which judges them by the routes they change (perm_route_diff),
+    and the rest is followed as usual; never with the factory's own permissions.full_paths."""
     full = lambda why: {"kind": "full", "why": why}
     if scan_full_asked():
         return full("asked for (fx gate --full)")
@@ -11162,9 +11188,11 @@ def change_reach(rctx, view):
     registries = [] if own_full else PERM_REGISTRY_PATHS
     extra = list(rctx.c("permissions.ignore_paths", None) or []) + list(rctx.c("protected_paths", []) or [])
     shared = sorted(p for p in changed if perm_path_match(p, layers) or perm_path_match(p, registries))
-    if shared:
+    route_files = sorted(set(shared)) if routes and not own_full and shared and all(
+        perm_route_file(p) for p in shared) else []
+    if shared and not route_files:
         return full("the job changes %s, which every route may go through" % ", ".join(shared[:3]))
-    code = sorted({p for p in changed if not perm_ignored(p, extra)})
+    code = sorted({p for p in changed if not perm_ignored(p, extra) and p not in route_files})
     stem = lambda p: os.path.basename(p).split(".")[0]
     short = [p for p in code if len(stem(p)) < 2]
     if short:
@@ -11209,10 +11237,11 @@ def change_reach(rctx, view):
     names |= {stem(p) for p in reached if p not in configs and p not in stops}
     why = ("%d changed file%s of the code, and %d that use%s them" % (
         len(code), "" if len(code) == 1 else "s", len(reached) - len(code), "s" if len(reached) - len(code) == 1
-        else "") if code else "the job changes no code the app runs (only %s)" % (
-        "tests, documents and the like" if changed else "nothing"))
+        else "") if code else "the job changes no other code the app runs" if route_files
+        else "the job changes no code the app runs (only %s)" % (
+            "tests, documents and the like" if changed else "nothing"))
     return {"kind": "affected", "why": why, "changed": changed, "code": code, "reached": sorted(reached),
-            "names": names}
+            "names": names, "route_files": route_files}
 
 
 IMPLEMENTS_RE = re.compile(r"\bimplements\s+([A-Za-z0-9_\\.,\s]+?)\s*(?:\{|\bextends\b|$)", re.M)
@@ -11276,12 +11305,14 @@ def config_users(view, configs, extra=()):
     return found, None
 
 
-def perm_scope(rctx, job, view, staged_rows, factory_rows):
+def perm_scope(rctx, job, view, staged_rows, factory_rows, routes_cmd=None):
     """Which rows of the table a job's round calls: a function of the app's routes (key -> its handler) that answers
     {kind: "affected" | "full", why, only (the route keys, None for every one)}. Affected: the rows the job changed or
-    added, the routes the app did not have on the base branch, the routes of the job's own requests, and the routes
-    whose handler is a file change_reach reaches. Full: whatever makes change_reach full, the job's own technical part
-    beyond its routes' requests (logins, users), FX_PERM_FULL=1, or permissions.scope: "full"."""
+    added, the routes the app did not have on the base branch, the routes of the job's own requests, the routes
+    whose handler is a file change_reach reaches, and, when the job changes route files, the routes they change
+    (perm_route_diff, with routes_cmd: the technical part's routes command). Full: whatever makes change_reach or
+    perm_route_diff full, the job's own technical part beyond its routes' requests (logins, users), FX_PERM_FULL=1,
+    or permissions.scope: "full"."""
     full = lambda why: (lambda routes: {"kind": "full", "why": why, "only": None})
     if os.environ.get("FX_PERM_FULL") == "1":
         return full("FX_PERM_FULL=1")
@@ -11296,7 +11327,7 @@ def perm_scope(rctx, job, view, staged_rows, factory_rows):
         if not isinstance(mine, dict) or any(k for k in mine if k != "requests" and not k.startswith("_")):
             return full("the job changes the table's technical part beyond its routes' requests (logins, users)")
         own_requests = {perm_key_norm(k) for k in (mine.get("requests") or {})}
-    reach = change_reach(rctx, view)
+    reach = change_reach(rctx, view, routes=bool(routes_cmd))
     if reach["kind"] == "full":
         return full(reach["why"])
     names = (reach["names"] | {PERM_HANDLER_SUFFIX.sub("", n) for n in reach["names"]}) - {""}
@@ -11315,8 +11346,262 @@ def perm_scope(rctx, job, view, staged_rows, factory_rows):
                 only.add(key)
             elif handler_names(routes.get(key)) & names:
                 only.add(key)
-        return {"kind": "affected", "why": reach["why"], "only": only}
+        why = reach["why"]
+        if reach.get("route_files"):
+            diff = perm_route_diff(rctx, view, reach["route_files"], routes_cmd)
+            if diff["kind"] == "full":
+                return {"kind": "full", "only": None, "why": diff["why"]}
+            only |= diff["only"]
+            why = "%s; %s" % (why, diff["why"]) if reach["code"] else diff["why"]
+        return {"kind": "affected", "why": why, "only": only}
     return scope
+
+
+def perm_routes_detail(text):
+    """What perm_route_diff compares of each route the routes command printed: {key: {middleware, action, name}}, from
+    JSON objects with method(s), uri (or path) and middleware (a list, or one string of names on lines or between
+    commas). None when it printed no such list, or no route of it has any middleware: fx cannot tell a guard that
+    changed then."""
+    try:
+        data = json.loads(text or "")
+    except ValueError:
+        return None
+    if isinstance(data, dict):
+        data = data.get("routes")
+    if not isinstance(data, list):
+        return None
+    found, any_mw = {}, False
+    for x in data:
+        if not isinstance(x, dict):
+            return None
+        path = x.get("uri") or x.get("path") or x.get("route")
+        if not path:
+            continue
+        mw = x.get("middleware", x.get("middlewares"))
+        if isinstance(mw, str):
+            mw = re.split(r"[\n,]+", mw)
+        mw = tuple(str(m).strip() for m in (mw if isinstance(mw, (list, tuple)) else []) if str(m).strip())
+        any_mw = any_mw or bool(mw)
+        ms = x.get("method") or x.get("methods") or ""
+        for key in perm_route_keys("|".join(ms) if isinstance(ms, list) else ms, path):
+            found[key] = {"middleware": list(mw), "action": str(x.get("action") or x.get("controller") or ""),
+                          "name": str(x.get("name") or "")}
+    return found if found and any_mw else None
+
+
+def perm_route_diff(rctx, view, route_files, routes_cmd):
+    """The routes a job's change to its route files changes (perm_scope): the routes command run on the job's clone,
+    with the changed route files as the merge-base has them (route_swap_base, put back byte for byte at once), and on
+    the job's clone again. Matched by method and uri, a route is changed when it is new, removed, or its middleware,
+    action or name differs. Its rows are called, with those of the routes whose handler fx cannot name (a closure,
+    which may be in a changed route file) or that is named like a changed route file or its folder (a blueprint's
+    routes.py). {kind: "affected", only, why} or {kind: "full", why}: no routes command, a review's sandbox, a route
+    cache, a command that fails or prints no middleware, two runs of the job's list that differ, a list the same either
+    way (a cache fx does not know of), or more than PERM_ROUTE_DIFF_MAX of the routes differing."""
+    what = ", ".join(route_files[:3]) + (" and %d more" % (len(route_files) - 3) if len(route_files) > 3 else "")
+    full = lambda why: {"kind": "full", "why": "the job changes %s, which every route may go through, and %s" % (
+        what, why)}
+    wt = view.get("worktree")
+    if not routes_cmd:
+        return full("the permission table has no routes command to compare its routes with")
+    if "box" in view or not wt:
+        return full("fx cannot put the merge-base's route files in a review's sandbox")
+    cache = [c for g in PERM_ROUTE_CACHE_PATHS for c in glob.glob(os.path.join(wt, g))]
+    if cache:
+        return full("the app caches its routes (%s), so the routes command does not read them" % os.path.relpath(
+            cache[0], wt))
+    try:
+        mb = git(["merge-base", view["base_ref"], "HEAD"], wt).stdout.strip()
+    except (FxError, KeyError) as e:
+        return full("the merge-base could not be read (%s)" % str(e)[:120])
+    lists = []
+    try:
+        route_swap_restore(wt)  # a comparison an earlier fx was stopped in: the job's files first
+        lists.append(perm_routes_detail(perm_cmd(rctx, view, routes_cmd, "routes")))
+        with route_swap_base(wt, mb, route_files):
+            lists.append(perm_routes_detail(perm_cmd(rctx, view, routes_cmd, "routes")))
+        lists.append(perm_routes_detail(perm_cmd(rctx, view, routes_cmd, "routes")))
+    except PermsSetup as e:
+        return full("the routes command failed (%s)" % e.why[:200])
+    except (FxError, OSError, subprocess.SubprocessError) as e:
+        return full("the route files could not be put back as the merge-base has them (%s)" % str(e)[:200])
+    if any(x is None for x in lists):
+        return full("the routes command printed no list of routes with their middleware (JSON)")
+    job_routes, base_routes, again = lists
+    if job_routes != again:
+        return full("two runs of the routes command on the job's clone printed different routes")
+    if job_routes == base_routes:
+        return full("the routes command printed the same routes with the merge-base's route files (a cache?)")
+    changes = {}
+    for key in sorted(set(job_routes) | set(base_routes)):
+        a, b = job_routes.get(key), base_routes.get(key)
+        if a is None or b is None:
+            changes[key] = "removed" if a is None else "new"
+        elif a != b:
+            changes[key] = " ".join(k for k in ("middleware", "action", "name") if a[k] != b[k])
+    total = len(set(job_routes) | set(base_routes))
+    if len(changes) > PERM_ROUTE_DIFF_MAX * total:
+        return full("%d of the app's %d routes differ (a group's prefix or middleware?)" % (len(changes), total))
+    words = {w.lower() for p in route_files for w in (os.path.basename(p).split(".")[0],
+                                                      os.path.basename(os.path.dirname(p)))
+             if len(w) >= 2 and w.lower() not in PERM_ROUTE_WORDS}
+    near = {k for k, r in job_routes.items() if k not in changes and (
+        PERM_ANON_ACTION_RE.search(r["action"]) or {n.lower() for n in handler_names(r["action"])} & words)}
+    if len(near) > PERM_ROUTE_DIFF_MAX * total:
+        return full("%d of the app's %d routes have a handler that may be in them (a closure)" % (len(near), total))
+    listed = ["%s %s" % (k, changes[k]) for k in sorted(changes)]
+    why = "the job's route files (%s) change %d route%s (%s%s)" % (
+        what, len(changes), "" if len(changes) == 1 else "s", ", ".join(listed[:5]),
+        ", and %d more" % (len(listed) - 5) if len(listed) > 5 else "")
+    if near:
+        why += ", and %d route%s whose handler may be in them (a closure, or one named like them)" % (
+            len(near), "" if len(near) == 1 else "s")
+    return {"kind": "affected", "only": {k for k in changes if k in job_routes} | near, "why": why}
+
+
+# While the routes command reads the merge-base's route files, the job's own are in the clone's git folder
+# (ROUTE_SWAP: swap.json and a copy of each), so that whatever stops fx, the next step of the job (job_busy) or the
+# next comparison puts them back byte for byte before anything reads the clone.
+
+def route_swap_dir(wt):
+    """ROUTE_SWAP in the clone's git folder (a linked worktree has its own), None when wt is no git clone."""
+    g = git(["rev-parse", "--absolute-git-dir"], wt, check=False)
+    d = (g.stdout or "").strip() if g.returncode == 0 else ""
+    return os.path.join(d, ROUTE_SWAP) if d else None
+
+
+def route_swap_target(wt, rel):
+    """A path of swap.json in the clone: never outside it, never through a link."""
+    parts = rel.split("/")
+    if not rel or os.path.isabs(rel) or ".." in parts:
+        raise FxError("%s is not a path in the clone" % rel)
+    target = os.path.join(wt, *parts)
+    if not path_under(os.path.realpath(os.path.dirname(target)), os.path.realpath(wt)) or os.path.islink(target):
+        raise FxError("%s is not a file of the clone" % rel)
+    return target
+
+
+def route_swap_write(target, data, mode=None, mtime_ns=None):
+    """The bytes of a file as they were, with its mode and time: what was there is replaced at once."""
+    d = os.path.dirname(target)
+    os.makedirs(d, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=d, prefix=".fx-swap-")
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+        os.chmod(tmp, mode if mode is not None else 0o644)
+        if mtime_ns is not None:
+            os.utime(tmp, ns=(mtime_ns, mtime_ns))
+        os.replace(tmp, target)
+    except BaseException:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def route_swap_restore(wt):
+    """Puts back what route_swap_base took out of a clone, if it is still out (a killed fx). The paths restored."""
+    d = route_swap_dir(wt)
+    if not d or not os.path.isdir(d):
+        return []
+    man_path = os.path.join(d, "swap.json")
+    try:
+        man = json.loads(read(man_path, "") or "null")
+    except ValueError:
+        man = None
+    done = []
+    if isinstance(man, dict):  # no swap.json: it was being written, and nothing of the clone was touched yet
+        for i, e in enumerate(man.get("files") or []):
+            target = route_swap_target(wt, e["path"])
+            if e.get("had"):
+                with open(os.path.join(d, str(i)), "rb") as f:
+                    route_swap_write(target, f.read(), e.get("mode"), e.get("mtime_ns"))
+            elif os.path.lexists(target):
+                os.remove(target)
+            done.append(e["path"])
+        for rel in reversed(man.get("made") or []):
+            try:
+                os.rmdir(route_swap_target(wt, rel))
+            except OSError:
+                pass
+    shutil.rmtree(d)
+    return done
+
+
+def route_swap_recover(job):
+    """job_busy: a clone of the job whose route files an earlier fx left as the merge-base has them (it was killed
+    while the routes command ran) gets them back before this step reads it. Never fails the step."""
+    for wt in sorted(set(view_worktrees(job).values())):
+        try:
+            done = route_swap_restore(wt)
+        except (FxError, OSError, ValueError, KeyError, subprocess.SubprocessError) as e:
+            hint("the route files an earlier fx of %s put aside in %s could not be put back: %s" % (
+                job.get("id"), wt, str(e)[:200]))
+            continue
+        if done:
+            hint("put back %s in %s as the job has them: an earlier fx of %s was stopped while it compared the "
+                 "routes" % (", ".join(done[:5]), wt, job.get("id")))
+
+
+def git_blob(wt, rev, rel):
+    """The bytes of a file at a commit, None when it has no such file."""
+    spec = "%s:%s" % (rev, rel)
+    if subprocess.run(["git", "cat-file", "-e", spec], cwd=wt, stdout=subprocess.DEVNULL,
+                      stderr=subprocess.DEVNULL).returncode != 0:
+        return None
+    p = subprocess.run(["git", "cat-file", "blob", spec], cwd=wt, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    if p.returncode != 0:
+        raise FxError("git cat-file %s failed: %s" % (spec, p.stderr.decode("utf-8", "replace")[-200:]))
+    return p.stdout
+
+
+@contextlib.contextmanager
+def route_swap_base(wt, rev, paths):
+    """For the while of the block, the files paths of the clone wt as they are at rev (one rev lacks is not there);
+    then the clone's own again, byte for byte, with their modes and times. The clone's own are first copied into its
+    git folder with swap.json, so route_swap_restore puts them back if this fx is killed in the block."""
+    route_swap_restore(wt)  # an earlier comparison that was stopped
+    d = route_swap_dir(wt)
+    if not d:
+        raise FxError("%s is not a git clone" % wt)
+    base = {rel: git_blob(wt, rev, rel) for rel in paths}
+    targets = {rel: route_swap_target(wt, rel) for rel in paths}
+    os.makedirs(d)
+    try:
+        files, made = [], []
+        for i, rel in enumerate(paths):
+            target = targets[rel]
+            if os.path.isdir(target):
+                raise FxError("%s is a folder in the clone" % rel)
+            e = {"path": rel, "had": os.path.isfile(target)}
+            if e["had"]:
+                st = os.stat(target)
+                shutil.copyfile(target, os.path.join(d, str(i)))
+                e.update(mode=stat.S_IMODE(st.st_mode), mtime_ns=st.st_mtime_ns)
+            files.append(e)
+            if base[rel] is not None:  # the folders it needs that the clone lacks: removed again, deepest first
+                parent, missing = os.path.dirname(rel), []
+                while parent and not os.path.isdir(os.path.join(wt, parent)):
+                    missing.insert(0, parent)
+                    parent = os.path.dirname(parent)
+                made += [m for m in missing if m not in made]
+        write_atomic(os.path.join(d, "swap.json"), json.dumps({"files": files, "made": made, "rev": rev,
+                                                               "at": now()}) + "\n")
+    except BaseException:
+        shutil.rmtree(d, True)
+        raise
+    try:
+        for i, rel in enumerate(paths):
+            if base[rel] is None:
+                if os.path.lexists(targets[rel]):
+                    os.remove(targets[rel])
+            else:
+                route_swap_write(targets[rel], base[rel], files[i].get("mode"))
+        yield
+    finally:
+        route_swap_restore(wt)
 
 
 # ZAP, like the permission table, scanned the whole app in every round. A job whose change reaches no code the app
@@ -11329,17 +11614,21 @@ def zap_scope(ctx, job, view, perm=None):
     """What a job's gate gives ZAP to scan: {kind: "full" | "affected" | "skip", why, and for affected: web_routes and
     api_routes (the route keys the change reaches), starts (paths to begin from), total (the app's routes)}. perm: the
     permission scan's answer for this app (permissions_gate), whose routes_reached are the routes the change reaches,
-    None when it called the whole table; without it fx cannot tell, and ZAP scans the whole app."""
+    None when it called the whole table; without it fx cannot tell, and ZAP scans the whole app. A change to route
+    files follows the permission scan the same way: the routes they change are among its routes_reached
+    (perm_route_diff), and when it called the whole table ZAP scans the whole app."""
     if str(ctx.c("security.zap_scope", "affected") or "affected") == "full":
         return {"kind": "full", "why": "security.zap_scope is \"full\" in factory.json"}
-    reach = change_reach(ctx, view)
+    reach = change_reach(ctx, view, routes=True)
     if reach["kind"] == "full":
         return {"kind": "full", "why": reach["why"]}
-    if not reach["code"]:
+    if not reach["code"] and not reach.get("route_files"):
         return {"kind": "skip", "skip": reach["why"], "why": reach["why"]}
     routes = (perm or {}).get("routes_reached")
     if routes is None:
-        return {"kind": "full", "why": "no permission scan of this change says which routes it reaches"}
+        return {"kind": "full", "why": "the job changes %s, and no permission scan of this change says which routes "
+                "they change" % ", ".join(reach["route_files"][:3]) if reach.get("route_files") else
+                "no permission scan of this change says which routes it reaches"}
     if not routes:
         why = "the job's change reaches no route of the app (%s)" % reach["why"]
         return {"kind": "skip", "skip": why, "why": why}
@@ -11347,7 +11636,9 @@ def zap_scope(ctx, job, view, perm=None):
         tech = perm_tech(ctx, job)[0] or {}
     except (FxError, OSError, ValueError):
         tech = {}
-    return {"kind": "affected", "why": reach["why"], "web_routes": list(routes), "api_routes": set(routes),
+    why = reach["why"] if reach["code"] else "the routes the job's route files change (%s)" % ", ".join(
+        reach["route_files"][:3])
+    return {"kind": "affected", "why": why, "web_routes": list(routes), "api_routes": set(routes),
             "starts": zap_start_paths(routes, tech), "total": (perm or {}).get("routes_total"),
             "app_routes": list((perm or {}).get("routes_all") or [])}
 
@@ -11582,7 +11873,8 @@ def permissions_gate(ctx, job, view, rctx, url, rdir, suffix=""):
             raise PermsSetup("\n- ".join(mine))
     try:
         res = perm_matrix(rctx, view, url, tech, staged["rows"],
-                          scope=perm_scope(rctx, job, view, staged["rows"], perm_tables(rctx)["rows"]), early=early)
+                          scope=perm_scope(rctx, job, view, staged["rows"], perm_tables(rctx)["rows"],
+                                           routes_cmd=tech.get("routes")), early=early)
     except PermsSetup as e:
         return {"void": [e.why]}
     write_atomic(os.path.join(rdir, "permissions%s.md" % suffix), perm_markdown(res))
@@ -13488,6 +13780,7 @@ def job_busy(ctx, job, step, wait=0):
             if stopped:
                 hint("stopped what an earlier %s of %s had left running (%d process group%s): its fx was killed"
                      % (was.get("step") or "step", job["id"], len(stopped), "" if len(stopped) == 1 else "s"))
+        route_swap_recover(job)  # route files a killed gate left as the merge-base has them (perm_route_diff)
         f.seek(0)
         f.truncate()
         f.write(json.dumps({"step": step, "since": now(), "pid": os.getpid(),

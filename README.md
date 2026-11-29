@@ -239,9 +239,19 @@ them on the job's own test stack and calls the routes the job's change can reach
   whose handler is a file the job changed or a file that uses one (followed by name, two steps; a config file by the
   keys it changed, such as `config('mail.from.address')`; a class also by the project's own interfaces it implements,
   which a provider binds and a controller asks for). A change to a layer every route goes through, or to code
-  such a layer uses (middleware, auth, policies, route files, providers, sessions, the dependencies; your own list in
-  `permissions.full_paths`), calls the whole table, and so does `permissions.scope: "full"` or `FX_PERM_FULL=1`. The rows not called neither pass nor fail; `permissions.md`, the gate and the pull request say
-  which were called and why. `fx selftest` and `fx permissions try <job>` always call the whole table. Reads are
+  such a layer uses (middleware, auth, policies, providers, sessions, the dependencies; your own list in
+  `permissions.full_paths`), calls the whole table, and so does `permissions.scope: "full"` or `FX_PERM_FULL=1`.
+  A change to route files alone (the app's or a module's, with no other shared file, and no `permissions.full_paths`)
+  is judged by the routes it changes: the gate runs the table's `routes` command (where the table's commands run) on
+  the job's clone, with those files as the merge-base has them for the seconds it runs (then put back byte for byte;
+  a run that was stopped is put back by the job's next step), and on the job's clone again. A route that is new,
+  removed, or whose middleware, action or name differs, and a route whose handler fx cannot name (a closure), has its
+  rows called, with the others the job's code reaches ("change 1 route (GET /x middleware)"). The whole table runs
+  when that command fails or prints no middleware (it needs JSON with each route's `middleware`), the app caches its
+  routes, the list is the same either way or not the same twice, or more than 30% of the routes differ (a group's
+  prefix or middleware). ZAP's API scan follows the routes reached, as before. The rows not called neither pass nor
+  fail; `permissions.md`, the gate and the pull request say which were called and why. `fx selftest` and
+  `fx permissions try <job>` always call the whole table. Reads are
   called for several users at once (`permissions.parallel`), writes one at a time. An answer 429 (too many calls)
   is called again after waiting, and if it stays it is noted as not checked, never as a wrong permission.
 - No job starts until the table is confirmed and run on the base branch. It costs no tokens, a few minutes of each
