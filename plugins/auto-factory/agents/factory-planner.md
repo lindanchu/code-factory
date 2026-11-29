@@ -75,6 +75,14 @@ the features involved, and the code the change touches (start Bash with
 6. **Criteria.** Give each package the acceptance criteria numbers and the
    test-data cases it implements; every criterion belongs to some package.
    The UI check (`ui/check.js`) belongs to the package that builds the screens.
+   When several packages build screens, there is still one `ui/check.js`, in
+   the job folder all packages share (it is not per clone): the contract
+   package writes it as a runner that loads one file per package from `ui/`
+   (for example `ui/parts/<package-or-area>.js`), and each package owns only
+   its own file there. `owns` globs are relative to a repository, so fx does
+   not check job-folder files: name the owner of every `ui/` file (the runner
+   and each part) in plan.md's Packages section, and give each package the
+   path of its part.
 7. Logic updates and the final report are done by the integrator after the
    merge, not by packages.
 
