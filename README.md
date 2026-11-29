@@ -1289,6 +1289,59 @@ stay `opus` there. To have them on Sonnet too, set both to `"sonnet"`, commit an
 - The VM's memory: one box per job at once (and per candidate or package). Its 6 GB held three small web
   jobs at once with room to spare (above); since 3.13 you choose it, from what fx measured (below).
 
+### Upgrading to 3.18.0: jobs on this machine, the full ZAP scan in the VM, and eight fixes
+
+**Where jobs run (covers #44).** Jobs and reviews run on the factory's machine again. A job's setup, its agents'
+`fx run --job` commands, the gate's checks, e2e, seed.sh and the app (for jobs, candidates and packages) run on this
+machine through fx, as before 3.8; so do reviews of colleagues' merge requests (`fx review sandbox`) and
+`fx audit-scan`. There is no `ask-no-sandbox` stop and no `fx sandbox host` waiver for them, and pull requests and Jira
+comments no longer say the code ran without isolation. A job that still has a box from 3.17 loses it at its next step,
+since its clones here are its files: run `fx setup <job>` (fx asks for it once with `next: setup`) and the job goes
+on here. `fx sandbox status` and `fx doctor` say where your factory runs jobs. To keep the old behaviour, every job and
+review in a box of the sandbox VM, add `"sandbox": {"jobs": "box"}` to factory.json; everything in the 3.8 to 3.17
+notes then applies as before.
+
+**The full ZAP scan runs in the sandbox VM.** With `security.zap_mode: "full"` and the VM installed
+(`fx sandbox install`), ZAP and its browser run in the VM's own Docker against the app on this machine, through an ssh
+tunnel, so the app may keep listening on 127.0.0.1 only. Their memory is the VM's, so a gate no longer holds most of
+this machine's memory while ZAP attacks the app. The first full scan copies this machine's ZAP image into the VM once
+(1-2 GB, a few minutes). Without the VM, or when it cannot reach the app, the full scan runs with this machine's Docker
+as before, with a note recommending `fx sandbox install`; it never stops a gate. The quick (baseline) scan always runs
+with this machine's Docker. Give the VM enough memory for ZAP (several GiB; `fx sandbox size` suggests a size).
+
+**The VM gives memory back (#43).** On Linux and WSL (QEMU) fx starts the VM with a free-page-reporting balloon, and
+the VM drops its page cache every 5 minutes, so the qemu process no longer keeps every page the guest ever touched.
+`fx capacity` names the VM's memory (`others_sandbox_vm`). A VM made before 3.18 needs `fx sandbox reset` for both;
+a VM started by hand (`limactl start`) has no balloon, so let fx start it.
+
+**The selftest result survives the machine (#36).** With a jobs store, every selftest pushes the parts that hold for
+the base commit (the permission table's base run and its mismatches, the scanners' baselines, the schema) to
+`selftest/` next to the jobs; `fx selftest push|pull` do it by hand, and `fx new` / `fx repos` pull it when
+baseline.json is missing. A restored part counts only while the repository's base branch is still at the recorded
+commit. Results made before 3.18 have no recorded commit and are never restored: run `fx selftest` once after
+upgrading. `fx new` now only asks for the base permission run of the repositories the job changes and the apps they
+need.
+
+**The drawing's own style, part by part (#38).** `t.designStyle('<page>.html', [{part, design, app, expect, allow}])`
+renders the design package's page offline and compares 43 computed properties (font weight included) of every mapped
+part with the app, plus every `@expect` property; any difference fails the gate unless `allow` gives a reason starting
+with `library:`, `accessibility:` or `human:`. The spec writer plans these parts, and the UI reviewer must decide every
+mapped part (`fx verdicts` refuses a review that leaves one out).
+
+**Browser checks (#41, #42).** `fx ui` and `fx review ui` take the job's browser turn per app, so two reviewers no
+longer sign in over each other; a waiting run says who holds the turn and answers `next: wait` after `--max-wait`.
+Requests the check answers itself (`t.page.route` / `t.context.route` fulfil or abort, `setOffline(true)`, or the new
+`t.expectFailure(urlOrRegex)`) are notes, not blocking failures; the app's own 5xx and failed requests still block.
+
+**One test when the toolchain is only in the checks container (#39, #40).** `fx run` looks for the command's program
+where it will run before it waits for room, and a missing one is answered at once (exit 127) with the way that works
+for this repository: the checks script's `run` stage, its other stages, or whole `fx checks` runs with test-first
+reported as not observed. init now adds `::fx-stage` markers and a `run` stage to checks scripts that run everything
+in one container call; for an existing factory, Learn offers to add them.
+
+**Split plans (#37).** When several packages build screens, the contract package writes `ui/check.js` as a runner of
+one `ui/parts/<package>.js` per package, and plan.md names each part's owner.
+
 ### Upgrading to 3.17.1: a review's stack reaches its own services
 
 - A review's box (`fx review sandbox`) left only `localhost` out of its proxy: a container that called another service
