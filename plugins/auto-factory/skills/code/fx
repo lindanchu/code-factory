@@ -1282,7 +1282,8 @@ def drop_clone(ctx, job, force=False):
             aside = "%s (could not be moved aside: %s)" % (e["worktree"], err)
         if aside:
             leftovers.append(aside)
-        e["clone_removed_at"] = now()
+        if not os.path.lexists(e["worktree"]):  # only a clone really gone is removed: a rework clones it again
+            e["clone_removed_at"] = now()
     for p_ in packages.values():
         shutil.rmtree(p_.get("clone") or "", ignore_errors=True)  # merged into the job's branch already
     shutil.rmtree(os.path.join(ctx.job_dir(job["id"]), LANE_COPIES), ignore_errors=True)  # its copies of the lanes' folders
@@ -33270,7 +33271,12 @@ def rework_clone(ctx, job, name, notes, heads):
     e["worktree"] = wt
     if clone_present(wt):
         return
-    aside = clone_leftover_aside(wt)  # what the last cleanup could not delete is no clone: it would hide the fresh one
+    try:
+        aside = clone_leftover_aside(wt)  # what the last cleanup could not delete is no clone: it would hide the fresh one
+    except OSError as err:
+        raise FxError("%s holds no git clone of %s, only files that could not be deleted or moved aside (%s): delete "
+                      "them as the user that wrote them (for example sudo rm -rf), then run the rework again" % (
+                          wt, name, err), code=3)
     if aside:
         notes.append("%s held no git clone, only files that could not be deleted (written by a container as another "
                       "user): moved to %s; delete them as that user" % (wt, aside))
