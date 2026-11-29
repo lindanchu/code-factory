@@ -1715,7 +1715,8 @@ class SameLibraryInAnotherBundleTest(CoverageCase):
 
 
 class LoginAddedAfterTheBaselineTest(CoverageCase):
-    cfg = {"app": {"up": "true"}, "security": {"required": [], "scanners": {"headers": False}}}
+    # zap_gate always: the baseline came from other scans (no login), and "auto" would leave ZAP out of the gate (#53)
+    cfg = {"app": {"up": "true"}, "security": {"required": [], "scanners": {"headers": False}, "zap_gate": "always"}}
 
     def gate_after_a_login_was_added(self, change):
         write(os.path.join(self.f.factory, "baseline.json"),
@@ -1840,7 +1841,8 @@ class ZapImageMovedTest(CoverageCase):
 
     def test_changed_settings_are_still_only_a_note(self):
         self.baseline()
-        self.set_security(required=[], scanners={"headers": False}, zap_mode="full")
+        # zap_gate always: the baseline is of other scans now, and "auto" would leave ZAP out of the gate (#53)
+        self.set_security(required=[], scanners={"headers": False}, zap_mode="full", zap_gate="always")
         self.f.commit({"page.py": "x = 1\n"})
         with mock.patch.dict(os.environ, STUB_ZAP_REPORT=self.SQLI), mock.patch.object(fx, "app_start", return_value={"url": "http://127.0.0.1:5100/"}), \
                 mock.patch.object(fx, "app_stop"), mock.patch.object(fx, "docker_running", return_value=True):

@@ -269,6 +269,15 @@ answers did not settle:
      It runs in the sandbox VM's Docker, with the VM's memory, when the machine has
      the VM (`fx sandbox install`, /auto-factory:code install step 7); without it,
      with this machine's Docker as the quick scan does.
+   - When should ZAP run (`security.zap_gate`)? It is the costliest part of a gate
+     (about half of its time, and most of its memory). `"auto"` (the default, and
+     the recommendation): a job's gate runs ZAP only once `fx selftest` has made a
+     ZAP baseline of the base branch, since before that its findings cannot block;
+     `"always"`: every gate, baseline or not; `"never"`: no gate, ZAP is run apart
+     from the jobs, by `fx selftest` (which makes the baseline) and `fx audit-scan`,
+     after merges or on a schedule, for a machine that must fit more gates at once.
+     `fx selftest` runs ZAP whatever the answer. Leave the default unless the user
+     chooses otherwise.
    - How does a test account log in, so ZAP (and every agent, through `fx login`) sees
      more than the login page? Do not write it yourself: spawn the login agent as
      **Scanner login** in SKILL.md says, with `init` and both kinds (`web`, and `api`

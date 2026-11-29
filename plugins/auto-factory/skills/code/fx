@@ -4803,7 +4803,8 @@ def cmd_gate(ctx, a):
     # commit has only the second phase.
     with job_busy(ctx, job, "gate"):
         try:
-            with GatePhases(ctx, job, GATE_AFTER_CHECKS if checks_may_reuse(ctx, job) else GATE_CHECKS) as place:
+            with GatePhases(ctx, job, GATE_AFTER_CHECKS if checks_may_reuse(ctx, job) else GATE_CHECKS,
+                            no_zap=not gate_zap_planned(ctx, job)) as place:
                 mark_step(ctx, job["id"], "gate", True, only_one=True, lease=place.lease)
                 try:
                     gate_round(ctx, a, place)
@@ -5088,7 +5089,7 @@ def gate_round_repos(ctx, job, a, place):
             if n in idle:
                 continue
             try:
-                secs[n] = run_security(rctxs[n], views[n], sec_dir(n), urls.get(n), stack=job,
+                secs[n] = run_security(rctxs[n], views[n], sec_dir(n), urls.get(n), stack=job, gate=True,
                                        scope=zap_scope(rctxs[n], job, views[n], perm_outs.get(n))
                                        if urls.get(n) else None)
             except ScannerLogin as e:
@@ -5298,11 +5299,13 @@ class GatePhases:
     and so did everything behind them. Each phase now takes its own place, is measured as its own kind of step, and
     gives its place back when it ends: another job's checks can run while this gate scans. The second phase keeps the
     gate's place in the line (seq) and waits as long as it takes, whatever --max-wait says: the round has begun and is
-    not left half done. Reads (lease, waited, names...) are those of the phase that holds the place now."""
+    not left half done. Reads (lease, waited, names...) are those of the phase that holds the place now. no_zap: the
+    gate will not run ZAP (gate_zap_planned), so its app phase is counted without ZAP's memory."""
 
-    def __init__(self, ctx, job, kind):
-        self.__dict__.update(ctx=ctx, job=job, result=None, place=None, stack=contextlib.ExitStack())
-        self.__dict__["place"] = self.stack.enter_context(step_place(ctx, kind, job, noted_as=("gate", None)))
+    def __init__(self, ctx, job, kind, no_zap=False):
+        self.__dict__.update(ctx=ctx, job=job, result=None, place=None, stack=contextlib.ExitStack(), no_zap=no_zap)
+        self.__dict__["place"] = self.stack.enter_context(step_place(ctx, kind, job, noted_as=("gate", None),
+                                                                     no_zap=no_zap and kind == GATE_APP))
 
     def __enter__(self):
         return self
@@ -5330,7 +5333,8 @@ class GatePhases:
         self.stack.close()
         self.__dict__["stack"] = contextlib.ExitStack()
         self.__dict__["place"] = self.stack.enter_context(step_place(self.ctx, kind, self.job, seq=seq, wait_all=True,
-                                                                     noted_as=("gate", GATE_PHASE_NAMES.get(kind))))
+                                                                     noted_as=("gate", GATE_PHASE_NAMES.get(kind)),
+                                                                     no_zap=self.no_zap and kind == GATE_APP))
 
 
 def gate_round(ctx, a, place):
@@ -5562,7 +5566,7 @@ def gate_round_one(ctx, job, a, place):
         try:
             scope_ = zap_scope(ctx, job, job, perm_outs.get("")) if app_url_ else None
             sec = run_security(ctx, job, rdir, app_url_, zap_from=zap_stored(ctx, job, rn, head, scope_), stack=job,
-                               scope=scope_)
+                               scope=scope_, gate=True)
         except ScannerLogin as e:
             gate_void(ctx, job["id"], rn, rdir, place, str(e), next_step="login")
         write_atomic(os.path.join(rdir, "security.md"), security_markdown(sec))
@@ -11843,6 +11847,81 @@ def openapi_cut(spec, routes):
     return dict(spec, paths=paths), kept, total
 
 
+def openapi_fetch(url, timeout=60):
+    """The app's OpenAPI description, read as the API scan's cut needs it (JSON with paths): (it, None), or (None, why
+    not, with what the app answered: the URL, the HTTP status, the content type and how the answer begins). "Expecting
+    value: line 1 column 1" alone said none of that, and the answer was most often a page (a login, an error)."""
+    def begins(data):
+        text = re.sub(r"\s+", " ", (data or b"")[:300].decode("utf-8", "replace")).strip()
+        return "begins %s" % json.dumps(text[:80]) if text else "is empty"
+    try:
+        with urllib.request.urlopen(url, timeout=timeout) as r:
+            heads = getattr(r, "headers", None)
+            status = getattr(r, "status", None) or 200
+            ctype = (heads.get("Content-Type") if heads is not None else None) or "none given"
+            final = r.geturl() if hasattr(r, "geturl") else url
+            data = r.read()
+    except urllib.error.HTTPError as e:
+        try:
+            data = e.read()
+        except (OSError, ValueError, AttributeError):
+            data = b""
+        finally:
+            e.close()
+        heads = getattr(e, "headers", None)
+        return None, "%s answered HTTP %s (content type %s), and its answer %s" % (
+            url, e.code, (heads.get("Content-Type") if heads is not None else None) or "none given", begins(data))
+    except (OSError, ValueError) as e:
+        return None, "%s could not be fetched (%s)" % (url, str(e)[:150])
+    where = url if not final or final == url else "%s (redirected to %s)" % (url, final)
+    try:
+        spec = json.loads((data or b"").decode("utf-8", "replace"))
+    except ValueError as e:
+        return None, "%s answered HTTP %s (content type %s) with no JSON (%s), and its answer %s%s" % (
+            where, status, ctype, str(e)[:80], begins(data),
+            "; fx reads only a JSON description" if "yaml" in ctype.lower() else "")
+    if not isinstance(spec, dict) or not isinstance(spec.get("paths"), dict):
+        return None, "%s answered HTTP %s (content type %s) with JSON that is no OpenAPI description (no paths), and " \
+                     "its answer %s" % (where, status, ctype, begins(data))
+    return spec, None
+
+
+def openapi_of_routes(routes, tech=None):
+    """An OpenAPI 3 description of routes ("METHOD /path" as the permission table writes them), for the API scan when
+    the app's own cannot be read: each route an operation, its path parameters with the permission table's values as
+    examples (requests: own, else other) and a JSON body from requests.body. The paths are the app's own, so ZAP calls
+    them at the app's address (-O). (the description, how many operations it has)."""
+    reqs = {perm_key_norm(k): v for k, v in ((tech or {}).get("requests") or {}).items()}
+    methods = ("get", "put", "post", "delete", "options", "head", "patch", "trace")
+    paths, n = {}, 0
+    for key in sorted(routes or ()):
+        if " " not in str(key):
+            continue
+        method, path = str(key).split(" ", 1)
+        if method.lower() not in methods:
+            continue
+        path = "/" + PERM_PARAM_RE.sub(lambda m: "{%s}" % m.group(1), path.strip()).strip("/")
+        req = reqs.get(perm_key_norm(key)) or {}
+        vals = dict(req.get("other") or {}, **(req.get("own") or {}))
+        op = {"summary": key, "responses": {"default": {"description": "any answer"}}}
+        params = []
+        for name in PERM_PARAM_RE.findall(path):
+            p = {"name": name, "in": "path", "required": True, "schema": {"type": "string"}}
+            if name in vals:
+                p["example"] = str(vals[name])
+            params.append(p)
+        if params:
+            op["parameters"] = params
+        if method.lower() in ("post", "put", "patch") and isinstance(req.get("body"), dict):
+            op["requestBody"] = {"content": {"application/json": {"schema": {"type": "object"},
+                                                                   "example": req["body"]}}}
+        if method.lower() not in paths.setdefault(path, {}):
+            paths[path][method.lower()] = op
+            n += 1
+    return {"openapi": "3.0.3", "info": {"title": "The routes a job's change reaches (written by fx)", "version": "1"},
+            "paths": paths}, n
+
+
 def permissions_gate(ctx, job, view, rctx, url, rdir, suffix=""):
     """The gate's run of the table on the job's app. A mismatch, a route without a row or a row without a route that
     the base branch has too is the base's (fx selftest ran the table there): it stops no job but one that touches that
@@ -14173,16 +14252,29 @@ def costs_load():
     return c if isinstance(c, dict) else {}
 
 
-def cost_expected(cfg, factory, kind):
+def cost_expected(cfg, factory, kind, no_zap=False):
     """What a step is counted at before it has used anything: the highest of the last measurements of this kind of step
     in this factory, plus a margin, or a share of the machine until there is one. Memory by its peak, since running out
-    kills a job; CPUs by what the step used on average, since being short of them only makes it slower."""
+    kills a job; CPUs by what the step used on average, since being short of them only makes it slower. no_zap: a gate's
+    app phase that will not run ZAP (security.zap_gate): counted by the phases that ran none, never by ZAP's memory;
+    until one was measured, at the share of the machine, and never at more than one that ran ZAP."""
     seen = [s for s in (costs_load().get("%s|%s" % (factory or "-", kind)) or []) if isinstance(s, dict) and "seconds" in s]
     if kind == "package":
         # Up to 1.8 a builder's heavy commands ran inside its package's place, so a package was measured at the peak of
         # a whole test suite and every later package was counted at that for as long as it was built. Those
         # measurements say nothing about a package now (see cmd_run): only what was measured since counts.
         seen = [s for s in seen if s.get("at_rest")]
+    with_zap = [s for s in seen if not s.get("no_zap")]
+    if no_zap:
+        seen = [s for s in seen if s.get("no_zap")]
+        if not seen:
+            need = {"share": dict(cfg["first_guess"])}
+            most = cost_expected(cfg, factory, kind)[0] if with_zap else {}
+            if most and "share" not in most:  # what a gate with ZAP was measured at is the most one without can need
+                need["at_most"] = most
+            return need, "a first guess: not measured on this machine yet without ZAP"
+    else:
+        seen = with_zap
     if seen and seen[-1].get("zap_vm"):
         # Its last full ZAP scan ran in the sandbox VM (3.18): what a scan here used (the most memory a gate ever held,
         # ZAP and its browser) says nothing about this step any more, while its scans keep running there.
@@ -14199,13 +14291,15 @@ def cost_expected(cfg, factory, kind):
     return {"share": guess}, "a first guess: not measured on this machine yet"
 
 
-def cost_learn(factory, kind, peak, seconds, zap_vm=False):
-    """zap_vm: the step's full ZAP scan ran in the sandbox VM, so its memory is not in what was measured here."""
+def cost_learn(factory, kind, peak, seconds, zap_vm=False, no_zap=False):
+    """zap_vm: the step's full ZAP scan ran in the sandbox VM, so its memory is not in what was measured here. no_zap: a
+    gate counted without ZAP that ran none (cost_expected)."""
     with ledger_lock():
         c = costs_load()
         rows = c.setdefault("%s|%s" % (factory or "-", kind), [])
         rows.append(dict({p: round(float(peak.get(p, 0) or 0), 1) for p in POOLS}, seconds=round(seconds), at=int(time.time()),
-                         **dict({"at_rest": True} if kind == "package" else {}, **({"zap_vm": True} if zap_vm else {}))))
+                         **dict({"at_rest": True} if kind == "package" else {}, **({"zap_vm": True} if zap_vm else {}),
+                                **({"no_zap": True} if no_zap else {}))))
         del rows[:-10]
         write_atomic(os.path.join(ledger_dir(), "costs.json"), json.dumps(c, indent=1))
 
@@ -14222,9 +14316,14 @@ def pool_capacity(cfg, r):
 
 
 def need_abs(need, cap):
-    """A step's need as numbers: what was measured, or its share of each pool until it has been."""
+    """A step's need as numbers: what was measured, or its share of each pool until it has been (and never more than
+    at_most, when it has one: what a gate with ZAP was measured at, for one without)."""
     if isinstance((need or {}).get("share"), dict):
-        return {p: cap.get(p, 0.0) * float(need["share"].get(p, 0) or 0) for p in POOLS}
+        got = {p: cap.get(p, 0.0) * float(need["share"].get(p, 0) or 0) for p in POOLS}
+        most = need.get("at_most")
+        if isinstance(most, dict):
+            got = {p: min(v, float(most.get(p, v) or 0)) for p, v in got.items()}
+        return got
     return {p: float((need or {}).get(p, 0) or 0) for p in POOLS}
 
 
@@ -14471,19 +14570,22 @@ def stop_left_behind(r):
 
 
 def place_take(kind, job=None, factory=None, name=None, need=None, exclusive=(), folders=(), tie=None, max_wait=None,
-               on_wait=None, over=None, seq=None):
+               on_wait=None, over=None, seq=None, no_zap=False):
     """Wait for a place on this machine and take it. need: what the step uses, when the caller knows; else what this
     kind of step used here before. exclusive: names only one running step may hold. max_wait: give up after this many
     seconds with PlaceWait, the place in the line kept for place_kept_sec, so that the same step (same factory, job,
     kind and name) asking again goes back to where it was; 0 asks once. tie: see place_alive. over: this is a heavy
     command of a package being built, and that is the package's own place (see place_decide). seq: where in the line
-    it stands, when it goes on from a place it had (the next phase of a gate): ahead of every step that asked after."""
+    it stands, when it goes on from a place it had (the next phase of a gate): ahead of every step that asked after.
+    no_zap: a gate's app phase that will not run ZAP (cost_expected)."""
     cfg = ledger_settings()
     t = dict(proc_me(), id=secrets.token_hex(6), kind=kind, job=job, factory=factory, name=name,
              exclusive=sorted(set(exclusive)), folders=sorted({os.path.realpath(f) for f in folders if f}),
              enqueued=time.time(), seen=time.time(), session=(session_me() or {}).get("session"), tie=tie)
     if over:
         t["over"] = over
+    if no_zap:
+        t["no_zap"] = True
     t0 = time.time()
     with ledger_lock():
         st = ledger_load()
@@ -14492,7 +14594,7 @@ def place_take(kind, job=None, factory=None, name=None, need=None, exclusive=(),
         if need:
             t["need"], t["need_source"] = {p: float(need.get(p, 0) or 0) for p in POOLS}, "given"
         else:
-            t["need"], t["need_source"] = cost_expected(cfg, factory, kind)
+            t["need"], t["need_source"] = cost_expected(cfg, factory, kind, no_zap)
         same = [q for q in st["queue"] if q.get("kept_until") and (job or name) and
                 (q.get("factory"), q.get("job"), q["kind"], q.get("name")) == (factory, job, kind, name)]
         if same:  # the same step, back after it had to leave: its place and the time it has waited are still its own
@@ -14618,7 +14720,7 @@ def place_learn(lease, peak=None, cpu=None, samples=None):
         return  # nothing of it was seen (no container, no process of fx's): that is not the same as using nothing
     cost_learn(lease.get("factory"), lease["kind"], {"docker_mb": peak.get("docker_mb", 0), "host_mb": peak.get("host_mb", 0),
                                                     "cpu": cpu}, time.time() - (lease.get("started") or time.time()),
-               zap_vm=bool(lease.get("zap_vm")))
+               zap_vm=bool(lease.get("zap_vm")), no_zap=bool(lease.get("no_zap")) and not lease.get("zap_ran"))
 
 
 PROGRESS_FILE = "progress.json"
@@ -14801,12 +14903,13 @@ def waits_of(job, limit=3):
 
 @contextlib.contextmanager
 def step_place(ctx, kind, job=None, folders=None, exclusive=(), name=None, max_wait=None, need=None, over=None, seq=None,
-               wait_all=False, noted_as=None):
+               wait_all=False, noted_as=None, no_zap=False):
     """Wait for room on this machine, hold it while the step runs, and remember what the step used. The only step on the
     machine starts at once and nothing is measured before it does: with one job, nothing changes. over: the place of
     the package this is a command of; seq: its place in the line (see place_take). wait_all: wait as long as it takes,
     whatever --max-wait says (a step that has begun and cannot be left half done). noted_as: (step, name) a wait is
-    kept under in the job, when not the kind and name of the place (a gate's phases are the gate's waits)."""
+    kept under in the job, when not the kind and name of the place (a gate's phases are the gate's waits). no_zap: a
+    gate's app phase that will not run ZAP, counted without its memory (cost_expected)."""
     factory = ctx.factory if ctx else None
     if folders is None:
         folders = [job.get("worktree"), ctx.job_dir(job["id"])] if job and ctx else []
@@ -14816,7 +14919,7 @@ def step_place(ctx, kind, job=None, folders=None, exclusive=(), name=None, max_w
         hint("%s waits for room on this machine (%d min so far, %d ahead): %s" % (who.strip(), secs / 60, pos, why))
 
     lease = place_take(kind, job=(job or {}).get("id"), factory=factory, name=name, need=need, exclusive=exclusive,
-                       folders=folders, on_wait=waiting, over=over, seq=seq,
+                       folders=folders, on_wait=waiting, over=over, seq=seq, no_zap=no_zap,
                        max_wait=None if wait_all else max_wait if max_wait is not None else max_wait_asked())
     if job and ctx:
         wait_note(ctx, job, *(noted_as or (kind, name)), lease=lease)
@@ -20005,6 +20108,54 @@ def zap_mode(ctx):
     return "full" if str(ctx.c("security.zap_mode", "baseline")).strip().lower() == "full" else "baseline"
 
 
+# ZAP was the most of a gate's time and memory (half of its hour, and the most memory a gate held), and without a
+# baseline of the base branch its findings could not block: it decided nothing. security.zap_gate says when a job's
+# gate runs it. "auto" (the default): only once there is a baseline its findings can be told from; "always": every
+# gate, as before; "never": no gate, ZAP is run apart from the jobs (fx selftest, which makes the baseline, and fx
+# audit-scan). fx selftest scans whatever it says.
+ZAP_GATE = ("auto", "always", "never")
+
+
+def zap_gate(ctx):
+    """security.zap_gate, one of ZAP_GATE; a word fx does not know is the default."""
+    word = str(ctx.c("security.zap_gate", "auto") or "auto").strip().lower()
+    return word if word in ZAP_GATE else "auto"
+
+
+def zap_gate_skip(ctx):
+    """Why a job's gate leaves ZAP out (security.zap_gate), or None when it runs it. auto: no baseline of the base
+    branch from these scans (baseline_state), so nothing ZAP finds could block."""
+    mode = zap_gate(ctx)
+    if mode == "always":
+        return None
+    if mode == "never":
+        return ("ZAP did not run in this gate: security.zap_gate is \"never\", so ZAP runs apart from the jobs: fx "
+                "selftest scans the base branch (and makes the baseline), fx audit-scan scans a whole branch")
+    state = baseline_state(ctx, "zap")[0]
+    if state == "ok":
+        return None
+    return ("no ZAP baseline of the base branch%s: run fx selftest to make one; ZAP did not run in this gate "
+            "(security.zap_gate is \"auto\": without a baseline its findings could not block; \"always\" runs it "
+            "anyway)" % {"old": " (the one there is from before 1.3.0)",
+                         "other": " from these scan settings (the one there came from other scans: fx or the "
+                                  "settings changed since)"}.get(state, ""))
+
+
+def gate_zap_planned(ctx, job):
+    """Whether a job's gate may run ZAP, as read before it takes its place on the machine: a gate that will not is not
+    counted at ZAP's memory (cost_expected). In doubt, it may."""
+    try:
+        if lane_skips(job, "zap"):
+            return False
+        if len(job_order(job)) <= 1:
+            ctxs = [repo_ctx(ctx, job_primary(job)) if len(ctx.repos) > 1 else ctx]
+        else:
+            ctxs = [repo_ctx(ctx, n) for n in job_names(job, "change")]
+        return any(rc.c("app.up") and scanners_on(rc)["zap"] and not zap_gate_skip(rc) for rc in ctxs)
+    except (FxError, OSError, ValueError, KeyError, TypeError, AttributeError):
+        return True
+
+
 def zap_runs(ctx, target, api_file=None, web_plan=None):
     """The ZAP scripts to run: (report name, script, arguments). Both modes also crawl with a real browser, so pages
     a script draws are seen too, and use the rules ZAP still calls alpha. api_file: the API scan reads this OpenAPI
@@ -20607,6 +20758,8 @@ def scan_zap(ctx, job, url, rdir, notes=None, image=None, only=None, on_pass=Non
     """scan_zap_in, in the place zap_vm_place gives a full scan: the sandbox VM's Docker when it is there, else this
     machine's, as the quick scan always runs."""
     notes = notes if notes is not None else []
+    if _PLACES:  # a gate counted without ZAP's memory (gate_zap_planned) that ran it after all is measured as one with it
+        _PLACES[-1].lease["zap_ran"] = True
     with zap_vm_place(ctx, job, [url] + ([api_at[1]] if api_at else []), notes) as vm:
         return scan_zap_in(ctx, job, url, rdir, notes, image, only, on_pass, api_at, api_routes, web, vm)
 
@@ -20639,22 +20792,33 @@ def scan_zap_in(ctx, job, url, rdir, notes=None, image=None, only=None, on_pass=
     if api_routes is not None and "zap-api" in names:
         spec_url = urllib.parse.urljoin((api_at[1] if api_at else url).rstrip("/") + "/",
                                         str(ctx.c("security.zap_openapi")).lstrip("/"))
-        try:
-            with urllib.request.urlopen(spec_url, timeout=60) as r_:
-                spec = json.loads(r_.read().decode("utf-8", "replace"))
-            if not isinstance(spec, dict):
-                raise ValueError("not an object")
-        except (OSError, ValueError) as e:
-            spec = None
-            notes.append("zap: the API scan covers every route: fx could not read the OpenAPI description to cut it "
-                         "down to the job's routes (%s)" % str(e)[:150])
+        spec, why = (None, None) if not api_routes else openapi_fetch(spec_url)
+        if not api_routes:
+            names.remove("zap-api")
+            notes.append("zap: the API scan did not run: the job's change reaches no route (fx gate <job> --full "
+                         "scans them all)")
+        elif spec is None:
+            # The job's routes, as the permission scope found them, are what the API scan covers then: not the
+            # whole app, which took twenty minutes of a gate for routes the change does not reach.
+            try:
+                tech = perm_tech(ctx, job)[0] or {}
+            except (FxError, OSError, ValueError):
+                tech = {}
+            built, n_ops = openapi_of_routes(api_routes, tech)
+            if n_ops:
+                api_file = "openapi-routes.json"
+                write_atomic(os.path.join(rdir, api_file), json.dumps(built, indent=1) + "\n")
+                notes.append("zap: fx could not read the OpenAPI description: %s. The API scan covered the %d "
+                             "operation(s) of the routes the job's change reaches instead, from the permission scope "
+                             "(zap/%s, fx's description of them; fx gate <job> --full scans the whole app)"
+                             % (why, n_ops, api_file))
+            else:
+                notes.append("zap: the API scan covers every route: fx could not read the OpenAPI description (%s), "
+                             "and none of the %d routes the job's change reaches is a METHOD /path fx can describe"
+                             % (why, len(api_routes)))
         if spec is not None:
             cut, kept, total = openapi_cut(spec, api_routes)
-            if not api_routes:
-                names.remove("zap-api")
-                notes.append("zap: the API scan did not run: the job's change reaches no route (fx gate <job> --full "
-                             "scans them all)")
-            elif not kept:  # routes it reaches, and none of them found: fx could not map them, so it scans them all
+            if not kept:  # routes it reaches, and none of them found: fx could not map them, so it scans them all
                 notes.append("zap: the API scan covers every route: none of the %d routes the job's change reaches is "
                              "an operation of the OpenAPI description as fx reads it (its servers' base path?)"
                              % len(api_routes))
@@ -21360,7 +21524,7 @@ def block_rank(ctx):
     return SEV_RANK.get(word, SEV_RANK[BLOCK_SEVERITY])
 
 
-def run_security(ctx, job, rdir, app_url_, whole=False, zap_from=None, stack=None, scope=None):
+def run_security(ctx, job, rdir, app_url_, whole=False, zap_from=None, stack=None, scope=None, gate=False):
     progress(progress_label("security scan", job))
     """All enabled scanners; returns findings, the blocking list, skipped notes, other notes, the enabled scanners
     that did not run (missed; ZAP without Docker is only noted as skipped) and the required ones that did not
@@ -21368,7 +21532,8 @@ def run_security(ctx, job, rdir, app_url_, whole=False, zap_from=None, stack=Non
     then counts as new. zap_from: the reports of an earlier round that ZAP may judge again instead of scanning (see
     zap_stored); ran and zap_scan in the answer say what did run, and when ZAP's reports were made. stack: the whole job
     whose apps run, for security.zap_parallel (the API scan's own copy of the app, zap_twin). scope (zap_scope): what
-    of the app ZAP scans for this job, None for all of it."""
+    of the app ZAP scans for this job, None for all of it. gate: a job's gate, where security.zap_gate says whether ZAP
+    runs (zap_gate_skip); a ZAP it leaves out is listed as skipped, and a required one is not missed."""
     wt = job["worktree"]
     accepted = accepted_entries(ctx, None if whole else job)  # before anything runs: a mistake here is the factory's, and says so
     mb = None if whole else git(["merge-base", job["base_ref"], "HEAD"], wt).stdout.strip()
@@ -21379,6 +21544,9 @@ def run_security(ctx, job, rdir, app_url_, whole=False, zap_from=None, stack=Non
     findings, skipped, notes, ran = [], [], [], set()
     missed = {}  # enabled scanners that could have run here but did not (missing, failed): name -> why
     no_docker = None
+    # A change the scope leaves to the base branch's scan (scope skip) says so as before: there was nothing to scan.
+    gate_off = zap_gate_skip(ctx) if gate and not whole and sc["zap"] and app_url_ and not (scope or {}).get("skip") \
+        else None
     zap_scan = {}  # when the ZAP reports this round is judged by were made, and from which round they are when not this one
 
     def off(name):
@@ -21468,6 +21636,9 @@ def run_security(ctx, job, rdir, app_url_, whole=False, zap_from=None, stack=Non
                     "still hold %d finding(s) that block by the rules as they are now" % len(still)))
             api_routes = (scope or {}).get("api_routes") if not whole else None
             web = scope if not whole and (scope or {}).get("kind") == "affected" else None
+            if not whole and (scope or {}).get("kind") == "full" and ctx.c("security.zap_openapi"):
+                notes.append("zap: the API scan covers every route of the app: no permission scope of this change says "
+                             "which routes it reaches (%s)" % scope.get("why"))
             with zap_twin(ctx, stack, job, notes) as api_at:
                 f, err = scan_zap(ctx, job, app_url_, os.path.join(rdir, "zap"), notes, image, api_at=api_at,
                                   api_routes=api_routes, web=web)
@@ -21479,11 +21650,15 @@ def run_security(ctx, job, rdir, app_url_, whole=False, zap_from=None, stack=Non
                     return f, None
             return compared(f, "zap"), err
         use("headers", None, hdrs)
-        if sc["zap"] and not shutil.which("docker"):
+        if gate_off:  # the settings leave ZAP out of this gate: neither a miss nor a reason to look for Docker
+            pass
+        elif sc["zap"] and not shutil.which("docker"):
             no_docker = "docker not installed (/auto-factory:code install)"
         elif sc["zap"] and not docker_running():
             no_docker = "Docker is installed but not running (start Docker to enable ZAP scans)"
-        if no_docker:  # a laptop with Docker off: noted, not a reason to hand every job to a human
+        if gate_off:
+            skipped.append("zap: " + gate_off)
+        elif no_docker:  # a laptop with Docker off: noted, not a reason to hand every job to a human
             skipped.append("zap: " + no_docker)
         elif sc["zap"] and not whole and (scope or {}).get("skip"):
             notes.append("zap: not run: %s, so the base branch's scan stands (fx gate <job> --full scans the whole "
@@ -21491,7 +21666,7 @@ def run_security(ctx, job, rdir, app_url_, whole=False, zap_from=None, stack=Non
             ran.add("zap")  # it is done for this change: a required ZAP is not missed
         else:
             use("zap", "docker", zap)
-        if sc["zap"]:
+        if sc["zap"] and not gate_off:
             n = zap_image_note(ctx.c("security.zap_image", ZAP_IMAGE) or ZAP_IMAGE)
             if n:
                 notes.append(n)
@@ -21508,6 +21683,8 @@ def run_security(ctx, job, rdir, app_url_, whole=False, zap_from=None, stack=Non
     for n in required_scanners(ctx):
         if n in lane_off or (n in ("headers", "zap") and not whole and lane_skips(job, "app")):
             continue  # the light lane left it out, and the diff did not put it back
+        if n == "zap" and gate_off:
+            continue  # security.zap_gate leaves it out of the gates on purpose
         if n not in SCANNERS:
             required_failed.append("%s: not a scanner fx knows (security.required takes %s)" % (n, ", ".join(SCANNERS)))
         elif not sc[n]:
@@ -21530,7 +21707,9 @@ def run_security(ctx, job, rdir, app_url_, whole=False, zap_from=None, stack=Non
         except (FxError, OSError, ValueError, subprocess.TimeoutExpired):
             zap_scan = {}  # nothing to compare a later round's settings with: that round scans
     zap_scoped = None
-    if scope and not whole and sc.get("zap") and app_url_:
+    if gate_off:
+        zap_scoped = {"kind": "off", "why": gate_off}
+    elif scope and not whole and sc.get("zap") and app_url_:
         zap_scoped = {"kind": scope.get("kind"), "why": scope.get("why") or scope.get("skip")}
         if scope.get("kind") == "affected":
             zap_scoped.update(routes=len(scope.get("web_routes") or []), of=scope.get("total"))
@@ -21547,6 +21726,8 @@ def zap_scope_words(zs):
                     zs.get("routes"), zs.get("of") or "the app's", zs.get("why")))
     if zs.get("kind") == "skip":
         return "not run: %s; the base branch's scan stands" % zs.get("why")
+    if zs.get("kind") == "off":
+        return "not run: %s" % zs.get("why")
     return "full: the whole app (%s)" % zs.get("why")
 
 
@@ -32819,6 +33000,12 @@ def repo_security_gaps(ctx):
             gaps.append("Docker is not running: no ZAP")
         if zap_mode(ctx) != "full":
             gaps.append("security.zap_mode is baseline: ZAP does not try attacks such as SQL injection or XSS")
+        if zap_gate(ctx) == "never":
+            gaps.append("security.zap_gate is never: no job's gate runs ZAP; fx selftest and fx audit-scan scan the "
+                        "base branch")
+        elif zap_gate(ctx) == "auto" and baseline_state(ctx, "zap")[0] != "ok":
+            gaps.append("security.zap_gate is auto and there is no ZAP baseline of the base branch: no job's gate runs "
+                        "ZAP until fx selftest makes one")
         if not (ctx.c("security.zap_auth") or {}).get("command"):
             gaps.append("no security.zap_auth: ZAP only sees pages that need no login")
         if not ctx.c("security.zap_openapi"):

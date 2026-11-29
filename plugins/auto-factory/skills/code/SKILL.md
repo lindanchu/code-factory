@@ -1139,8 +1139,8 @@ before the job's next command; `python3 ${CLAUDE_SKILL_DIR}/fx sandbox box --job
 with each repository's setup, and leaves every other box and the VM as they are.
 
 `python3 ${CLAUDE_SKILL_DIR}/fx gate <job>` starts a round (`--full`: the whole permission table and ZAP over the
-whole app, whatever the job changed; only when the user asks for it, since by default a gate scans what the change can
-reach). For each changed repository, in merge
+whole app, whatever the job changed, when `security.zap_gate` lets the gate run ZAP; only when the user asks for it,
+since by default a gate scans what the change can reach). For each changed repository, in merge
 order, stopping at the first failure: all work committed; no protected or frozen
 file touched (a job started from another branch than the repository's `base_branch` is checked against that base
 branch, and only what differs from both counts as its work for the sensitive paths, the UI and the scans' scope; `fx new` and
@@ -1189,7 +1189,14 @@ are flagged as sensitive. It writes `round-<N>/checks.md` (plus `ui.md` and
 `security.md`), with a `## Repo: <name>` section per repository when several
 change, and `repos` in its output gives each one's state. Missing tools are skipped with a note; a scanner listed in
 `security.required` (default gitleaks, osv, semgrep) that is missing or fails fails
-the gate. When a job is stuck on a finding the builder shows to be false, or cannot be
+the gate. ZAP runs in a gate as `security.zap_gate` says: `"auto"` (the default) only when there is a ZAP baseline
+of the base branch, since without one its findings cannot block, so until `fx selftest` makes one the gate's
+`skipped` has `zap: no ZAP baseline of the base branch: run fx selftest to make one; ZAP did not run in this
+gate` (a required ZAP is not missed, and the gate is counted on the machine without ZAP's memory): tell the user
+once that one `fx selftest` makes the gates scan; `"always"`: every gate; `"never"`: no gate, ZAP runs apart from
+the jobs (`fx selftest`, `fx audit-scan`). When the gate cannot read the OpenAPI description, a `zap:` note says
+why (URL, HTTP status, content type, how the answer begins) and the API scan covers the job's routes from the
+permission scope instead of every route. When a job is stuck on a finding the builder shows to be false, or cannot be
 done without changing an existing test (a protected path), only a human allows it, and
 only for that job:
 `python3 ${CLAUDE_SKILL_DIR}/fx override <job> --accept <rule id from security.md> --path "<glob>" --reason "<why>"`

@@ -299,7 +299,9 @@ The rest:
   Lower severities and pre-existing findings go to the review, and
   `fx audit-scan` lists the pre-existing ones. Header and ZAP findings block
   only after `fx selftest` has recorded the base branch's baseline, and that
-  baseline must come from the same scans (fx asks for a new one otherwise). A ZAP
+  baseline must come from the same scans (fx asks for a new one otherwise). Until
+  there is a ZAP baseline a job's gate does not run ZAP at all (`security.zap_gate`,
+  below): it could decide nothing. A ZAP
   finding the base already has elsewhere still counts as new on a new page, unless
   it is about what the whole site lacks, such as a missing header; a vulnerable JS library
   counts by name and version, whichever bundle holds it. A
@@ -399,6 +401,7 @@ apply to your factory.
 | Pages behind the login | `security.zap_auth` (web login) | Worked out from the code by an agent at `init` (`login.md`), never written by hand: a command that prints a test account's session cookie, a `check` page that must answer 2xx with it, and the account's `role`. The value goes only to the ZAP container, which sends it only to the app's host, and is taken out of its reports. |
 | API routes no page links to | `security.zap_openapi` and `security.zap_api_auth` (API login) | Where the app serves its OpenAPI description, such as `/openapi.json`, and how a client of the API logs in (a token or key), kept apart from the web login. |
 | Web and API scans side by side, each on its own copy of the app | `security.zap_parallel: true` | Off by default (one after the other on the job's app). On: the API scan runs on a second copy of the app with its own database (and, in box mode, its own box in the sandbox VM), at the same time as the web scan: about half the time, and neither can break the other's login or data. Costs a second stack's memory while ZAP runs, its first setup, and on this machine a second clone of each repository. |
+| ZAP in a job's gate only when it can block | `security.zap_gate` | ZAP is the costliest part of a gate (about half of its time, and most of its memory). `"auto"` (the default): a gate runs ZAP only when there is a ZAP baseline of the base branch from the same scan settings, since without one its findings are only reported; until then the gate lists ZAP as skipped with "no ZAP baseline of the base branch: run fx selftest to make one; ZAP did not run in this gate", a required ZAP is not counted as missed, and the gate is counted on the machine without ZAP's memory. One `fx selftest` makes the baseline, and the gates scan from then on. `"always"`: every gate runs ZAP, baseline or not. `"never"`: ZAP runs apart from the jobs: `fx selftest` scans the base branch (and makes its baseline), `fx audit-scan` scans a whole branch; run them after merges or on a schedule. `fx selftest` runs ZAP whatever this says. |
 | Nothing destructive the scan should leave alone | `security.zap_exclude` | Regexes of URLs ZAP never crawls, posts to or attacks, such as an admin action that revokes the API key the API scan uses. What is left out is not scanned, so keep the list short. |
 
 Every scan logs in first and calls each `check` page, and calls it again after the scan. The API login is
@@ -412,6 +415,12 @@ that needs to log in uses the same saved way, through `fx login <job> --kind web
 
 Run `fx selftest` again after changing `zap_mode`, `zap_openapi`, `zap_auth` or the ZAP
 image, including after pulling a newer `:stable`: other scans find other old problems.
+When a gate cannot read the OpenAPI description (`security.zap_openapi`) it says why in `security.md`: the URL
+(and where it was redirected), the HTTP status, the content type and how the answer begins (a login page, say).
+The API scan then covers the routes the job's change reaches, from the permission scope, as a description fx
+writes of them (`zap/openapi-routes.json`, each route with the permission table's values), not every route of
+the app. Only when there is no scope either (the whole permission table was called, or `fx gate --full`) does it
+cover every route, and the note says so.
 A selftest keeps each long step that passed (the checks script, the permission table, the ZAP web scan, the
 ZAP API scan) and uses it again while the commits and what that step reads are unchanged, so after fixing a
 login only the scan that failed runs again (`--fresh` runs everything). The permission table logs everyone in

@@ -1314,7 +1314,8 @@ class RequiredScannersTest(FxTestCase):
 
 
 class ZapWithoutDockerTest(FxTestCase):
-    cfg = {"app": {"up": "true"}, "security": {"required": []}}
+    # zap_gate always: these gates have no ZAP baseline, and the default ("auto") would leave ZAP out of them (#53)
+    cfg = {"app": {"up": "true"}, "security": {"required": [], "zap_gate": "always"}}
 
     def gate_with_app(self, **env):
         self.f.commit({"app.py": "x = %d\n" % self.f.job()["round"]})
@@ -1337,7 +1338,7 @@ class ZapWithoutDockerTest(FxTestCase):
 
     def set_required(self, *names):
         cfg = load_json(os.path.join(self.f.factory, "factory.json"))
-        cfg["security"] = {"required": list(names)}
+        cfg["security"] = {"required": list(names), "zap_gate": "always"}
         write(os.path.join(self.f.factory, "factory.json"), json.dumps(cfg))
 
     def assert_noted_only(self, res, why):
