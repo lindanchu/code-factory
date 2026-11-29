@@ -1308,6 +1308,18 @@ stay `opus` there. To have them on Sonnet too, set both to `"sonnet"`, commit an
 - The VM's memory: one box per job at once (and per candidate or package). Its 6 GB held three small web
   jobs at once with room to spare (above); since 3.13 you choose it, from what fx measured (below).
 
+### Upgrading to 3.20.0: ZAP in a gate only when it can block
+
+- ZAP no longer runs in a job's gate until the base branch has a ZAP baseline (#53): the new `security.zap_gate`
+  defaults to `"auto"`, because without a baseline ZAP's findings could not block. Until then each gate lists ZAP as
+  skipped ("no ZAP baseline of the base branch: run fx selftest to make one"), a required ZAP is not counted as
+  missing, and the gate is counted on the machine without ZAP's memory. Run `fx selftest` once (it runs ZAP whatever
+  `zap_gate` says) and the gates scan and block from then on. `"always"` keeps the old behaviour, and `"never"` keeps
+  ZAP out of gates entirely: run `fx selftest` or `fx audit-scan` after merges or on a schedule instead.
+- When the gate cannot read the OpenAPI description, its note now says why (URL, status, content type, first bytes),
+  and the API scan covers only the job's routes from the permission scope (written to `zap/openapi-routes.json`), not
+  every route.
+
 ### Upgrading to 3.19.0: a route file change calls only the routes it changes
 
 - A gate no longer calls the whole permission table because a job changed a route file (#52). When route files of the
