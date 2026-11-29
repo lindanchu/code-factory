@@ -704,6 +704,9 @@ the clones. A long step that passed (the checks script, the permission table,
 each ZAP run) is kept, and the next selftest uses it again while the commits and
 what the step reads are the same (`reused` in the output says which): after a
 fix, run selftest again and only what failed runs; `--fresh` runs everything.
+With a `jobs_store` block (and its `auto` on), the selftest then puts the base results of
+`baseline.json` on S3 (`selftest_store` in the output; a problem there is a warning: tell
+the user), so another machine gets them back with `fx selftest pull`.
 With a schema, compare it
 with the data model you wrote (tables, columns, relations, indexes,
 constraints): fix the knowledge where the models or migrations misled you,

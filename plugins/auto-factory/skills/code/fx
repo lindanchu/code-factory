@@ -2118,8 +2118,9 @@ def limits_gate_new(ctx, a):
 def new_job(ctx, a, claim):
     store_warnings = []
     limits_fix = limits_gate_new(ctx, a)
-    perms_gate_new(ctx, a)
     change = new_job_repos(ctx, a)
+    restored = selftest_restore_missing(ctx)  # a machine that lost baseline.json gets it back from the jobs store
+    perms_task = perms_gate_new(ctx, a, perm_repos_of(ctx, change), restored)
     bases = parse_bases(ctx, a.base, change)
     if a.local:
         if not a.issue_file:
@@ -2237,6 +2238,7 @@ def new_job(ctx, a, claim):
         "handoff_reason": None, "resume_stage": None, "builder_agent_id": None, "jira_started": False,
         "created_at": now(), "history": [],
         **({"limits_fix": True} if limits_fix else {}),
+        **({"perms_task": True} if perms_task else {}),  # a fix task fx wrote: fx repos does not ask for the table
     }
     made = []
     try:
@@ -2275,7 +2277,7 @@ def new_job(ctx, a, claim):
         raise
     if store_warnings:
         bl_out["warnings"] = store_warnings
-    notes = list(notes or []) + base_notes(ctx, job)
+    notes = list(notes or []) + base_notes(ctx, job) + ([restored] if restored else [])
     if notes:
         bl_out["notes"] = notes
     if "lanes" not in ctx.cfg and bl_cfg and bl_cfg["repo"] == "factory":
@@ -10469,16 +10471,31 @@ def perm_runs(rctx, job=None):
     return tech if tech and not probs and not tech.get("none") else None
 
 
-def perm_state(ctx):
+def perm_repos_of(ctx, change):
+    """The repositories a job's permission check is about: those it changes and the apps they need (app.needs, followed
+    through), in repo order. None when they are not known yet (intake names them): then every one."""
+    if change is None:
+        return None
+    want, todo = set(), [n for n in change if n in ctx.repo_names()]
+    while todo:
+        n = todo.pop()
+        if n not in want:
+            want.add(n)
+            todo += app_needs(ctx, n)
+    return [n for n in ctx.repo_names() if n in want]
+
+
+def perm_state(ctx, names=None):
     """Whether jobs may start: the table was confirmed (logic/permissions.json), every app's technical part and rows
     hold, and fx selftest ran the table on the base branch. Also what the base branch already gets wrong (that stops
-    no job). {ok, confirmed, repos: {name: {...}}, words, base}."""
+    no job). names: only these repositories' apps (perm_repos_of), else every one. {ok, confirmed, repos: {name: {...}},
+    words, base}."""
     mark = read(os.path.join(logic_dir(ctx), PERMS_MARK))
     words, repos, base_all = [], {}, []
     if not mark:
         words.append("the permission table was never worked out and confirmed: run /auto-factory:code permissions")
     several = len(perm_app_repos(ctx)) > 1
-    for n in perm_app_repos(ctx):
+    for n in [x for x in perm_app_repos(ctx) if names is None or x in names]:
         rc = repo_ctx(ctx, n)
         lab = "%s: " % n if several else ""
         tech, tp = perm_tech(rc)
@@ -11750,20 +11767,21 @@ def cmd_permissions(ctx, a):
     raise FxError("fx permissions check | try <job> | mark | tasks | apply <job>", code=3)
 
 
-def perms_gate_new(ctx, a):
+def perms_gate_new(ctx, a, names=None, note=None):
     """No job starts until the permission table was worked out, confirmed by the user and run on the base branch,
-    but the fix tasks fx wrote (jobs/_limits/, jobs/_permissions/). Nothing turns this off. What the base branch already
-    gets wrong stops no job here."""
+    but the fix tasks fx wrote (jobs/_limits/, jobs/_permissions/): True for those. Nothing turns this off. names: the
+    repositories the job changes and the apps they need (perm_repos_of); None, every one. What the base branch already
+    gets wrong stops no job here. note: what a restore from the jobs store said, for the refusal."""
     if not perm_needed(ctx):
-        return
-    st = perm_state(ctx)
+        return False
+    st = perm_state(ctx, names)
     if st["ok"]:
-        return
+        return False
     task = os.path.realpath(a.issue_file) if getattr(a, "local", False) and getattr(a, "issue_file", None) else ""
     if task and any(path_under(task, os.path.realpath(os.path.join(ctx.jobs, d))) for d in (LIMITS_DIR, PERMS_DIR)):
-        return
+        return True
     raise FxError("no new job until the permission table is worked out, confirmed and run on the base branch:\n- %s"
-                  % "\n- ".join(st["words"]), code=3, extra={"next": "permissions"})
+                  % "\n- ".join(st["words"] + ([note] if note else [])), code=3, extra={"next": "permissions"})
 
 
 def logic_problems_of_job(ctx, problems, names):
@@ -21145,7 +21163,10 @@ def cmd_selftest(ctx, a):
     """Prove the factory can work here, for every repository (or --repo): a fresh clone of its base branch, setup, its
     checks script, its app, e2e, and the base branch's header/ZAP findings as a baseline. Writes baseline.json
     ({"repos": {"<name>": ...}}; an old factory of one repository keeps it flat) and each repository's schema; the clones
-    are deleted afterwards."""
+    are deleted afterwards. fx selftest push | pull: its result in the jobs store (cmd_selftest_store)."""
+    if getattr(a, "action", None):
+        cmd_selftest_store(ctx, a)
+        return
     names = scan_repos(ctx, a)
     one = len(ctx.repos) <= 1
     folders = [os.path.join(ctx.work, "_selftest" if one else "_selftest-%s" % n) for n in ctx.repo_names() or ["x"]]
@@ -21202,7 +21223,9 @@ def selftest(ctx, a, names):
     if ctx.old_form:
         res = dict(results[names[0]], tools=tools, factory_commit=at_commit)
         write_atomic(path, json.dumps(res, indent=2, ensure_ascii=False) + "\n")
-        out(dict(res, baseline=path, next=nxt(res["ok"])))
+        res = dict(res, baseline=path, next=nxt(res["ok"]))
+        selftest_after_run(ctx, res)
+        out(res)
         return
     old = baseline_json(ctx)
     repos = dict(old["repos"]) if isinstance(old.get("repos"), dict) else (
@@ -21212,10 +21235,12 @@ def selftest(ctx, a, names):
     write_atomic(path, json.dumps({"at": now(), "ok": all(r.get("ok") for r in repos.values()), "tools": tools,
                                    "repos": repos, "factory_commit": at_commit}, indent=2, ensure_ascii=False) + "\n")
     if len(names) == 1:
-        out(dict(results[names[0]], repo=names[0], tools=tools, baseline=path, next=nxt(results[names[0]]["ok"])))
-        return
-    ok = all(r["ok"] for r in results.values())
-    out({"ok": ok, "repos": results, "tools": tools, "baseline": path, "next": nxt(ok)})
+        res = dict(results[names[0]], repo=names[0], tools=tools, baseline=path, next=nxt(results[names[0]]["ok"]))
+    else:
+        ok = all(r["ok"] for r in results.values())
+        res = {"ok": ok, "repos": results, "tools": tools, "baseline": path, "next": nxt(ok)}
+    selftest_after_run(ctx, res)
+    out(res)
 
 
 def cmd_agent_id(ctx, a):
@@ -21383,8 +21408,11 @@ def doctor_checks(ctx, issue=None, session=True, live=False):
                     zap_pinned(rctx, [])[1] if tool == "zap" else None
                 if why:
                     add("%s baseline usable%s" % (tool, of), False, why)
+    bj = baseline_json(ctx)
     add("checks baseline (selftest)", True,
-        "ran %s" % json.loads(read(os.path.join(ctx.factory, "baseline.json"), "{}") or "{}").get("at", "never")
+        ("ran %s" % bj.get("at", "never") + (", restored from the jobs store (snapshot %s): timings are measured by the "
+                                             "next fx selftest" % bj["restored"].get("snapshot")
+                                             if isinstance(bj.get("restored"), dict) else ""))
         if os.path.exists(os.path.join(ctx.factory, "baseline.json")) else "never run: fx selftest")
     for n, rctx, of in per_repo:
         add("app control%s (optional)" % of, True, rctx.c("app.up") or "app.up not set: agents start the app themselves")
@@ -23763,9 +23791,14 @@ def jobs_snapshots(store, name=None):
 
 def jobs_read_snapshot(store, name, file_):
     """One snapshot as it is on S3. Anything fx could not have written is an integrity error: it is only data."""
-    r = store.open_named("snapshots/%s/%s" % (name, file_))
+    return jobs_read_named(store, "snapshots/%s/%s" % (name, file_), "the snapshot %s of %s" % (file_, name))
+
+
+def jobs_read_named(store, key, label):
+    """A JSON object fx wrote by name into the jobs store (a snapshot), as it is on S3; label names it in errors."""
+    r = store.open_named(key)
     if r is None:
-        raise StoreError("server", "the snapshot %s of %s is not on S3" % (file_, name))
+        raise StoreError("server", "%s is not on S3" % label)
     try:
         data = r.read(JOBS_SNAPSHOT_MAX + 1)
     except (OSError, http.client.HTTPException) as e:
@@ -23777,7 +23810,7 @@ def jobs_read_snapshot(store, name, file_):
     except ValueError:
         snap = None
     if len(data) > JOBS_SNAPSHOT_MAX or not isinstance(snap, dict):
-        raise StoreError("integrity", "the snapshot %s of %s is not one fx wrote" % (file_, name))
+        raise StoreError("integrity", "%s is not one fx wrote" % label)
     return snap
 
 
@@ -24211,6 +24244,281 @@ def cmd_jobs(ctx, a):
     out({"ok": True, "jobs": rows, "kept": kept,
          "next": "%d file(s) were left out when these jobs were pushed and are not here: see not_restored" % missing
          if missing else "every file of every snapshot is here"})
+
+
+# --------------------------------------------------------------------------
+# The selftest's result on S3, next to the jobs: baseline.json lives on one machine, and without it no job starts
+# (next: permissions). With a jobs store, what in it is true of the base commit and not of one machine (the permission
+# table's base run and its mismatches, the scanners' baseline findings, the schema) goes to selftest/ in the jobs'
+# place, scanned like a job; a machine that lost it gets it back with fx selftest pull, or fx new does that by itself.
+# Timings, logs, local paths and the tools are this machine's: they are not pushed, and the next selftest measures them.
+
+SELFTEST_STORE_VERSION = 1
+SELFTEST_STORE_DIR = "selftest/"
+SELFTEST_STORE_DOC = "baseline.json"  # the name the result is scanned under
+SELFTEST_STORE_KEYS = ("at", "ok", "base", "commit", "permissions", "security", "security_scan")
+SELFTEST_SCHEMA_RE = re.compile(r"^schema-([a-z][a-z0-9-]{0,30})\.txt$")
+
+
+def selftest_parts(ctx, b):
+    """{repository: its part} of a baseline.json: {"repos": {...}}, or an old flat one, the first repository's."""
+    if isinstance(b.get("repos"), dict):
+        return {n: p for n, p in b["repos"].items() if isinstance(p, dict)}
+    first = (ctx.repo_names() or [None])[0]
+    return {first: b} if first and (b.get("steps") or b.get("permissions")) else {}
+
+
+def selftest_store_doc(ctx, b):
+    """(what goes to S3 of a baseline.json, {file: bytes} of the schemas). Per repository only what is true of its base
+    commit wherever it ran; the read clones of what it needs keep their commit, not their folder."""
+    repos, blobs = {}, {}
+    for n, part in selftest_parts(ctx, b).items():
+        keep = {k: part[k] for k in SELFTEST_STORE_KEYS if k in part}
+        if isinstance(part.get("needs"), dict):
+            keep["needs"] = {m: {k: v for k, v in i.items() if k != "clone"} for m, i in part["needs"].items()
+                             if isinstance(i, dict)}
+        sp = schema_path(ctx, n) if part.get("schema") else None
+        if sp and os.path.isfile(sp):
+            with open(sp, "rb") as f:
+                blobs["schema-%s.txt" % n] = f.read()
+            keep["schema"] = "schema-%s.txt" % n
+        repos[n] = keep
+    return {"factory_commit": b.get("factory_commit"), "repos": repos}, blobs
+
+
+def selftest_fingerprint(doc, files, skipped):
+    return hashlib.sha256(json.dumps({"doc": doc, "files": files, "skipped": skipped}, sort_keys=True).encode()).hexdigest()
+
+
+def selftest_snapshots(store):
+    """The selftest's snapshots on S3, oldest first, from a listing."""
+    names = [item["name"][len(SELFTEST_STORE_DIR):] for item in store.list(SELFTEST_STORE_DIR)]
+    return sorted(n for n in names if JOBS_SNAPSHOT_RE.match(n))
+
+
+def selftest_push(ctx, cfg, dry_run=False):
+    """Scan the result, upload the schemas S3 lacks, then write a snapshot; nothing when the newest one says the same.
+    A secret in the result itself pushes nothing; a schema with one stays here (held_back)."""
+    doc, blobs = selftest_store_doc(ctx, baseline_json(ctx))
+    if not doc["repos"]:
+        raise FxError("this machine has no selftest result (baseline.json) to push: fx selftest first", code=3)
+    body = json.dumps(doc, ensure_ascii=False, indent=1, sort_keys=True).encode("utf-8", "backslashreplace")
+    leaks = jobs_secret_scan(ctx, dict(blobs, **{SELFTEST_STORE_DOC: body}))
+    if SELFTEST_STORE_DOC in leaks:
+        raise FxError("the selftest result has what looks like a secret (%s), so none of it was pushed: tell the user"
+                      % leaks[SELFTEST_STORE_DOC], code=3)
+    skipped = sorted(({"path": rel, "reason": why} for rel, why in leaks.items()), key=lambda x: x["path"])
+    files = [{"path": rel, "sha256": hashlib.sha256(blobs[rel]).hexdigest(), "size": len(blobs[rel])}
+             for rel in sorted(blobs) if rel not in leaks]
+    fp = selftest_fingerprint(doc, files, skipped)
+    reader, writer = jobs_stores(ctx, cfg, write=not dry_run)
+    existing = selftest_snapshots(reader)
+    latest = existing[-1] if existing else None
+    row = {"repos": sorted(doc["repos"]), "files": len(files), "skipped": skipped, "held_back": jobs_held_back(skipped)}
+    if latest:
+        try:
+            prev = jobs_read_named(reader, SELFTEST_STORE_DIR + latest, "the selftest snapshot %s" % latest)
+        except StoreError as e:
+            if e.kind != "integrity":
+                raise
+            row["note"] = "the newest snapshot cannot be read, so a new one goes on top: %s" % e
+        else:
+            if selftest_fingerprint(prev.get("doc"), prev.get("files"), prev.get("skipped")) == fp:
+                return dict(row, state="unchanged", snapshot=latest, uploaded=0)
+    by_sha = {f["sha256"]: blobs[f["path"]] for f in files}
+    sizes = baselines_heads(reader, by_sha)
+    for sha, size in sizes.items():
+        if size is not None and size != len(by_sha[sha]):
+            raise StoreError("integrity", "S3 has %d bytes for %s…, this file has %d; not overwritten"
+                             % (size, sha[:12], len(by_sha[sha])))
+    missing = [sha for sha, size in sizes.items() if size is None]
+    if dry_run:
+        return dict(row, state="would-push", to_upload=len(missing))
+    for sha in missing:
+        writer.put(sha, by_sha[sha])
+    snap = {"version": SELFTEST_STORE_VERSION, "kind": "selftest", "saved_at": now(), "fx_version": VERSION,
+            "doc": doc, "files": files, "skipped": skipped}
+    file_ = "%s-%s.json" % (jobs_stamp_after(latest), fp[:8])
+    writer.put_named(SELFTEST_STORE_DIR + file_, (json.dumps(snap, indent=1, sort_keys=True) + "\n").encode())
+    return dict(row, state="pushed", snapshot=file_, uploaded=len(missing))
+
+
+def selftest_check_snapshot(snap, label):
+    """(the result, {schema file: {sha256, size}}) of a snapshot fx can restore. What is on S3 is data: anyone holding
+    a write key could have written it."""
+    doc = snap.get("doc")
+    if snap.get("version") != SELFTEST_STORE_VERSION or snap.get("kind") != "selftest":
+        raise StoreError("integrity", "%s: version %r, this fx knows %d" % (label, snap.get("version"),
+                                                                            SELFTEST_STORE_VERSION))
+    if not isinstance(doc, dict) or not isinstance(doc.get("repos"), dict):
+        raise StoreError("integrity", "%s has no result in it" % label)
+    for n, part in doc["repos"].items():
+        if not REPO_RE.match(str(n)) or not isinstance(part, dict):
+            raise StoreError("integrity", "%s names a repository %r" % (label, n))
+        if part.get("commit") is not None and not re.fullmatch(r"[0-9a-f]{40}", str(part["commit"])):
+            raise StoreError("integrity", "%s: %s has a commit fx could not have written" % (label, n))
+    try:
+        files = baselines_parse(json.dumps({"version": 1, "files": snap.get("files")}), label)
+    except FxError as e:
+        raise StoreError("integrity", str(e))
+    for rel in files:
+        if not SELFTEST_SCHEMA_RE.match(rel):
+            raise StoreError("integrity", "%s has a file %r fx could not have written" % (label, rel))
+    return doc, files
+
+
+def selftest_trust(ctx, n, part, heads=None):
+    """Why this repository's part of a restored result does not count here, or None: it counts only for the commit it was
+    made on, and only while that is still the head of the repository's base branch."""
+    branch = ctx.rc(n, "base_branch", "main")
+    if not part.get("commit"):
+        return "made by an fx that kept no commit, so it cannot be trusted: fx selftest --repo %s" % n
+    if part.get("base") != "%s/%s" % (REMOTE, branch):
+        return "made on %s, and the base branch is %s now: fx selftest --repo %s" % (part.get("base"), branch, n)
+    if heads is None:
+        try:
+            heads = remote_heads(ctx.url(n))[0]
+        except FxError as e:
+            return "could not check that %s is still at the commit it was made on: %s" % (branch, e)
+    if heads.get(branch) != part["commit"]:
+        return "made on %s, and %s is at %s now: fx selftest --repo %s" % (
+            part["commit"][:10], branch, (heads.get(branch) or "nothing")[:10], n)
+    return None
+
+
+def selftest_pull(ctx, cfg, at=None, force=False, only=None):
+    """Restore the selftest result from S3: each repository's part that this machine lacks (all of them with force) and
+    that is of the commit its base branch is at now. Merged into baseline.json, with its schema; the old file goes to
+    jobs/_replaced/ when force replaces a part. Timings and tools are not restored: the next selftest measures them."""
+    store = baselines_store(ctx, cfg, "read")
+    file_ = jobs_pick_snapshot(selftest_snapshots(store), at, "the selftest")
+    label = "the selftest snapshot %s" % file_
+    snap = jobs_read_named(store, SELFTEST_STORE_DIR + file_, label)
+    doc, entries = selftest_check_snapshot(snap, label)
+    path = os.path.join(ctx.factory, "baseline.json")
+    local = baseline_json(ctx)
+    have = selftest_parts(ctx, local)
+    rows, take = [], {}
+    for n in sorted(doc["repos"]):
+        part = doc["repos"][n]
+        if only and n not in only:
+            continue
+        if n not in ctx.repo_names():
+            why = "not a repository of this factory"
+        elif n in have and not force:
+            why = "this machine has its own result: --force replaces it"
+        else:
+            why = selftest_trust(ctx, n, part)
+        rows.append({"repo": n, "restored": not why, "commit": str(part.get("commit") or "")[:12],
+                     **({"why": why} if why else {})})
+        if not why:  # what fx pushes, and nothing else S3 may hold
+            take[n] = {k: part[k] for k in SELFTEST_STORE_KEYS + ("needs", "schema") if k in part}
+    if only:
+        rows += [{"repo": n, "restored": False, "why": "not in this snapshot"} for n in only if n not in doc["repos"]]
+    for n, part in take.items():
+        e = entries.get(part.get("schema") or "")
+        if not part.get("schema") or not e:
+            part.pop("schema", None)  # held back when it was pushed, or there was none
+            continue
+        dest = schema_path(ctx, n)
+        os.makedirs(os.path.dirname(dest), exist_ok=True)
+        tmp = dest + ".restoring"
+        try:
+            with open(tmp, "wb") as f:
+                s3_copy_checked(store.open(e["sha256"]), e["sha256"], e["size"], f)
+            os.replace(tmp, dest)
+        finally:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+        part["schema"] = dest
+    replaced = None
+    if take:
+        if force and os.path.exists(path) and any(n in have for n in take):
+            replaced = os.path.join(ctx.jobs, "_replaced", "baseline-%s.json" % jobs_stamp_after(None))
+            os.makedirs(os.path.dirname(replaced), exist_ok=True)
+            shutil.copy2(path, replaced)
+        stamp = {"snapshot": file_, "saved_at": snap.get("saved_at"), "at": now()}
+        parts = dict(have)
+        parts.update({n: dict(p, steps={}, restored=stamp) for n, p in take.items()})
+        commit = local.get("factory_commit") or doc.get("factory_commit")
+        if ctx.old_form:
+            new = dict(parts[ctx.repo_names()[0]], tools=local.get("tools"), factory_commit=commit)
+        else:
+            repos = {n: parts[n] for n in ctx.repo_names() if n in parts}
+            new = {"at": local.get("at") or max(str(p.get("at") or "") for p in take.values()) or now(),
+                   "ok": all(p.get("ok") for p in repos.values()), "tools": local.get("tools"), "repos": repos,
+                   "factory_commit": commit, "restored": stamp}
+        write_atomic(path, json.dumps({k: v for k, v in new.items() if v is not None}, indent=2, ensure_ascii=False)
+                     + "\n")
+    held = jobs_held_back(snap.get("skipped") or [])
+    return {"snapshot": file_, "saved_at": snap.get("saved_at"), "repos": rows, "restored": sorted(take),
+            "not_restored": [{"path": str(x.get("path")), "reason": str(x.get("reason"))} for x in held],
+            **({"replaced": replaced} if replaced else {})}
+
+
+def selftest_restore_missing(ctx):
+    """fx new and fx repos on a machine without baseline.json: get it back from the jobs store when there is one. A line
+    saying what happened, or None; never an error, as the permission gate then says what is missing."""
+    if os.path.exists(os.path.join(ctx.factory, "baseline.json")):
+        return None
+    try:
+        cfg = jobs_store_config(ctx)
+        if not cfg:
+            return None
+        res = selftest_pull(ctx, cfg)
+    except (FxError, StoreError, OSError) as e:
+        return "this machine has no selftest result (baseline.json), and none came back from the jobs store: %s" % e
+    left = ["%s (%s)" % (r["repo"], r["why"]) for r in res["repos"] if not r["restored"]]
+    return "this machine had no selftest result: restored %s from the jobs store (snapshot %s)%s" % (
+        ", ".join(res["restored"]) or "nothing", res["snapshot"], "; not restored: %s" % "; ".join(left) if left else "")
+
+
+def selftest_after_run(ctx, res):
+    """fx selftest ends with a push of its result when jobs_store.auto is on. Nothing here fails the selftest: a
+    problem is a note and a warning, and fx selftest push tries again."""
+    problems, held = [], []
+    try:
+        cfg = jobs_store_config(ctx)
+        if not cfg or not cfg["auto"]:
+            return
+        row = selftest_push(ctx, cfg)
+        res["selftest_store"] = {"state": row["state"], "snapshot": row["snapshot"]}
+        held = row["held_back"]
+        if held:
+            res["selftest_store"]["held_back"] = held
+    except Exception as e:  # noqa: BLE001 - never a reason to fail a selftest that ran
+        problems = [str(e)]
+    lines = ["selftest store: %s. fx selftest push tries again" % p for p in problems]
+    if held:
+        lines.append("selftest store: %s stay on this machine and are not on S3. Tell the user, who decides what to do "
+                     "with them" % ", ".join("%s (%s)" % (x["path"], x["reason"]) for x in held))
+    for text in lines:
+        res.setdefault("notes", []).append(text)
+        res.setdefault("warnings", []).append(text)
+
+
+def cmd_selftest_store(ctx, a):
+    """fx selftest push | pull: the selftest's result in the jobs store."""
+    cfg = jobs_store_config(ctx)
+    if not cfg:
+        raise FxError("this factory has no jobs_store block in factory.json, so its selftest result stays on this "
+                      "machine", code=3)
+    only = [ctx.repo_name(a.repo_name)] if getattr(a, "repo_name", None) else None
+    try:
+        if a.action == "push":
+            row = selftest_push(ctx, cfg, a.dry_run)
+            held = row["held_back"]
+            out(dict(row, ok=True, next="%s stay on this machine: tell the user, who decides what to do with them" % ", ".join(
+                "%s (%s)" % (x["path"], x["reason"]) for x in held) if held else
+                "nothing was uploaded" if a.dry_run else "the selftest result is on S3"))
+            return
+        res = selftest_pull(ctx, cfg, a.at, a.force, only)
+    except StoreError as e:
+        raise FxError("jobs store: %s" % e, code=3)
+    left = [r["repo"] for r in res["repos"] if not r["restored"]]
+    out(dict(res, ok=True, next="run fx selftest%s for what was not restored (see why)" % (
+        " --repo %s" % left[0] if len(left) == 1 else "") if left else
+        "restored: jobs can start; timings and tools are this machine's, and the next fx selftest measures them"))
 
 
 def baselines_prompt_lines(ctx, job, agent, cand, wp):
@@ -29278,6 +29586,8 @@ def cmd_repos(ctx, a):
             raise FxError("intake has not named this job's repositories yet: fx result %s intake first" % job["id"],
                           code=3)
         raise FxError("nothing to clone: %s already has %s" % (job["id"], ", ".join(have) or "no repository"), code=3)
+    if not job.get("perms_task"):  # fx new asked only for the repositories it knew of
+        perms_gate_new(ctx, a, perm_repos_of(ctx, todo), selftest_restore_missing(ctx))
     proposed = job.get("repos_bases") or {}
     use = {n: bases.get(n) or bases.get("*") or proposed.get(n) for n in todo}
     explicit = {n: b for n, b in use.items() if b}
@@ -31708,7 +32018,9 @@ def selftest_repo(ctx, a, n, port, logdir, clone_of, bl_cfg, bl_pre, first):
     os.makedirs(logdir, exist_ok=True)
     wt, base_ref = clone_of(n)
     job = tool_job(ctx, "_selftest", n, wt, base_ref, port)
-    res = {"at": now(), "base": base_ref, "steps": {}}
+    # commit: what a copy of this result on another machine counts for (selftest_trust)
+    res = {"at": now(), "base": base_ref, "commit": git(["rev-parse", "HEAD"], wt, check=False).stdout.strip() or None,
+           "steps": {}}
     extra_env = {}
     for m, br in repo_needs(ctx, n):  # the code it reads of another repository: a read clone, as in a job (needs)
         w, b = clone_of(m, branch=br)
@@ -32506,8 +32818,15 @@ def build_parser():
     s.add_argument("--at", help="pull: the newest snapshot at or before this UTC time (as fx jobs list prints it)")
     s.add_argument("--force", action="store_true", help="pull: move a job that is already here to jobs/_replaced/")
     s.set_defaults(fn=cmd_jobs)
-    s = sub.add_parser("selftest", help="fresh clone of each repository: setup, checks, app, e2e; writes baseline.json")
+    s = sub.add_parser("selftest", help="fresh clone of each repository: setup, checks, app, e2e; writes baseline.json "
+                       "(and pushes it to the jobs store when there is one); push | pull: that result on S3")
+    s.add_argument("action", nargs="?", choices=["push", "pull"],
+                   help="push: the result to the jobs store; pull: get it back on a machine that lost it")
     s.add_argument("--repo", dest="repo_name", metavar="NAME", help="only this repository")
+    s.add_argument("--dry-run", action="store_true", help="push: scan and say what would go, upload nothing")
+    s.add_argument("--at", help="pull: the newest snapshot at or before this UTC time")
+    s.add_argument("--force", action="store_true", help="pull: replace this machine's own result (kept in "
+                   "jobs/_replaced/)")
     s.add_argument("--no-app", action="store_true")
     s.add_argument("--keep", action="store_true", help="keep the _selftest clone for inspection")
     s.add_argument("--no-zap", action="store_true", help="skip the ZAP baseline on the base branch")
