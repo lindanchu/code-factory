@@ -357,7 +357,9 @@ class OneChecksRunTest(ChecksCase):
 # 2. a human accepted a finding: the reports are judged again, the app is not scanned again
 
 class ZapJudgedAgainTest(ChecksCase):
-    cfg = {"app": {"up": "true"}, "security": {"required": [], "scanners": {"headers": False}, "zap_confirm": False}}
+    # zap_gate auto set on purpose: these gates have a ZAP baseline, and since 3.21 a missing zap_gate is "ask"
+    cfg = {"app": {"up": "true"}, "security": {"required": [], "scanners": {"headers": False}, "zap_confirm": False,
+                                               "zap_gate": "auto"}}
     SELFTEST = "sha256:selftest"
     SQLI = zap_report(("40018", "3", "SQL Injection", ["http://127.0.0.1:5100/q"]))
     BOTH = zap_report(("40018", "3", "SQL Injection", ["http://127.0.0.1:5100/q"]),

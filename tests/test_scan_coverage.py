@@ -1546,7 +1546,8 @@ class ZapScopeTest(CoverageCase):
 
 
 class NewPageSameOldFindingTest(CoverageCase):
-    cfg = {"app": {"up": "true"}, "security": {"required": [], "scanners": {"headers": False}}}
+    # zap_gate auto set on purpose: these gates have a ZAP baseline, and since 3.21 a missing zap_gate is "ask"
+    cfg = {"app": {"up": "true"}, "security": {"required": [], "scanners": {"headers": False}, "zap_gate": "auto"}}
     CSRF = {"rule": "zap-10202", "message": "Absence of Anti-CSRF Tokens", "severity": "medium"}
     JS_LIB = {"rule": "zap-10003", "message": "Vulnerable JS Library", "severity": "medium"}
     CSP = {"rule": "zap-10038", "message": "Content Security Policy (CSP) Header Not Set", "severity": "medium"}
@@ -1622,7 +1623,8 @@ def library_report(*found):
 
 class SameLibraryInAnotherBundleTest(CoverageCase):
     """ZAP calls every vulnerable library the same, so the rule's name and the file's shape cannot tell them apart."""
-    cfg = {"app": {"up": "true"}, "security": {"required": [], "scanners": {"headers": False}}}
+    # zap_gate auto set on purpose: these gates have a ZAP baseline, and since 3.21 a missing zap_gate is "ask"
+    cfg = {"app": {"up": "true"}, "security": {"required": [], "scanners": {"headers": False}, "zap_gate": "auto"}}
     JQUERY = ("/assets/index-a1b2c3d4.js", "jquery", "1.12.4", "/*! jQuery v1.12.4")
 
     def findings(self, report):
@@ -1744,9 +1746,13 @@ class LoginAddedAfterTheBaselineTest(CoverageCase):
 
 class ZapImageMovedTest(CoverageCase):
     """What project code run by checks.sh can do: docker tag or docker build. It used to turn ZAP's blocking off."""
-    cfg = {"app": {"up": "true"}, "security": {"required": [], "scanners": {"headers": False}}}
+    # zap_gate auto set on purpose: these gates have a ZAP baseline, and since 3.21 a missing zap_gate is "ask"
+    cfg = {"app": {"up": "true"}, "security": {"required": [], "scanners": {"headers": False}, "zap_gate": "auto"}}
     SELFTEST = "sha256:selftest"
     SQLI = zap_report(("40018", "3", "SQL Injection", ["http://127.0.0.1:5100/q"]))
+
+    def set_security(self, **security):
+        super().set_security(**dict({"zap_gate": "auto"}, **security))  # set_security replaces the block: keep auto
 
     def baseline(self):
         with mock.patch.dict(os.environ, STUB_ZAP_IMAGE_ID=self.SELFTEST):

@@ -323,8 +323,9 @@ stop that job.
 
 ### Branches: always asked
 
-Every job asks the user two things for each repository it changes (and a third for a
-mobile app), and never guesses them:
+Every job asks the user two things for each repository it changes (and, in the same
+interaction, whether its gate runs ZAP when fx says `ask_zap`, and for a mobile app how
+its phones run), and never guesses them:
 
 - **Before coding: which branch each repository's code comes from.**
   `python3 ${CLAUDE_SKILL_DIR}/fx branches` (`--job <job>` once the job exists)
@@ -344,6 +345,22 @@ mobile app), and never guesses them:
 - **Before the push: which branch each pull request goes into.** See
   **Pull request**. Asked even when `pr.create` is off: the push syncs with
   that branch and `pr-body.md` names it.
+
+- **Before coding: does this job's gate run ZAP.** When `fx branches` (before `fx new`), `fx new`, or
+  `fx result <job> intake` with `next: branches` (and `fx branches --job` then) has `ask_zap`
+  (`security.zap_gate` is `"ask"`, the default, and the job has no answer yet), ask it in the same
+  AskUserQuestion call as the branch question, as one more question ("Chạy ZAP trong gate của <KEY>?" in the
+  user's language), two options: run ZAP in this job's gate / do not run it. Its description says, from
+  `ask_zap.why`, whether the base branch has a ZAP baseline (`baseline`: true means ZAP's new findings can
+  block the job; false, they are only reported; `repos` gives it per repository) and that ZAP costs tens of
+  minutes and many GB of memory per gate. No option is recommended: it is the user's call. Record the answer
+  with `ask_zap.yes` / `ask_zap.no`: `--zap yes|no` on `fx new` when asked before it, else
+  `python3 ${CLAUDE_SKILL_DIR}/fx zap <job> on|off` (before `fx repos` after intake). A project of one
+  repository asks it before `fx new`; several repositories after intake, with the base branches (when `fx new`
+  had `ask_zap` and `repos_after_intake: true`, wait for that question instead of asking twice); a local task
+  the same way. Without `ask_zap` (another `zap_gate`, no app, or the job answered) ask nothing. Only when
+  nobody can answer (an unattended run) leave it unanswered: that job's gates run no ZAP, and the report says
+  so at the top.
 
 - **For a mobile app, before coding: command line or a window.** When `factory.json` has a `mobile`
   block with `platforms` (or the repository is an app), ask with the branch question, in one AskUserQuestion
@@ -368,8 +385,8 @@ asked**), then make each job as below, and run them **side by side** (see
 
 For each reference, in order (pass `--best-of N` through when the user gave it):
 
-1. Ask the source branches when **Branches: always asked** says so, then
-   `python3 ${CLAUDE_SKILL_DIR}/fx new <ref> [--base ...] [--repos ...] [--best-of N]`.
+1. Ask the source branches (and the job's ZAP question) when **Branches: always asked** says so, then
+   `python3 ${CLAUDE_SKILL_DIR}/fx new <ref> [--base ...] [--repos ...] [--zap yes|no] [--best-of N]`.
    With one repository, or with `--repos`, fx clones at once; otherwise the
    output has `repos_after_intake: true` and the clones wait for intake.
    - `next: fetch` (no token): follow **Reading an issue without a token**,
@@ -381,6 +398,9 @@ For each reference, in order (pass `--best-of N` through when the user gave it):
      moment ago. Tell the user; do not pass `--again`.
    - `notes` in the output: tell the user (for example that the project's remote
      already has a branch of this issue, so someone may be building it elsewhere).
+   - `ask_zap` in the output: the job's ZAP question was not asked yet (**Branches: always
+     asked**); ask it now, or with the base branches after intake when `repos_after_intake`
+     is true, and run its `yes` or `no` command.
    - `ask_once` in the output: a setting this factory was never asked about. Ask its
      `question` with AskUserQuestion (Yes, recommended / No), run its `yes` or `no`
      command, then commit `factory.json` in the factory repository and push it. It is
@@ -432,7 +452,7 @@ it, to a markdown file of its own in the job area (`jobs/.incoming/task-<date>-<
 never a fixed name: another session may be writing its task at the same moment), ask the
 source branches (**Branches: always asked**),
 then
-`python3 ${CLAUDE_SKILL_DIR}/fx new --local "<short title>" --issue-file <that file> [--base ...] [--repos ...] [--best-of N]`
+`python3 ${CLAUDE_SKILL_DIR}/fx new --local "<short title>" --issue-file <that file> [--base ...] [--repos ...] [--zap yes|no] [--best-of N]`
 and continue with **Intake**. Jira steps are skipped for local jobs.
 
 ### `/auto-factory:review [<MR link or Jira key>]`
@@ -956,8 +976,9 @@ Then `python3 ${CLAUDE_SKILL_DIR}/fx result <job> intake`:
   asked**: `fx branches --job <job>`, one question per repository, "Lấy code từ nhánh
   nào cho <KEY> · <repo>?" in the user's language, `proposed_base` first), then
   `python3 ${CLAUDE_SKILL_DIR}/fx repos <job> --base <repo>=<branch> [--base <repo>=<branch> ...]`
-  (as fx's `then` says). It clones each one on the job's branch (a repository the
-  job only needs to run an app is checked out at its base, with no branch) and
+  (as fx's `then` says). When the output has `ask_zap`, ask the job's ZAP question in the same AskUserQuestion
+  call and run its `yes` or `no` command (`fx zap <job> on|off`) before `fx repos`. It clones each one on the
+  job's branch (a repository the job only needs to run an app is checked out at its base, with no branch) and
   returns `repos` and `next: spec` → **Spec**.
 - `next: ask` → **Ask**.
 - `next: reject` → tell the user the reason (`intake.md` → `## Reason`); fx
@@ -1189,14 +1210,21 @@ are flagged as sensitive. It writes `round-<N>/checks.md` (plus `ui.md` and
 `security.md`), with a `## Repo: <name>` section per repository when several
 change, and `repos` in its output gives each one's state. Missing tools are skipped with a note; a scanner listed in
 `security.required` (default gitleaks, osv, semgrep) that is missing or fails fails
-the gate. ZAP runs in a gate as `security.zap_gate` says: `"auto"` (the default) only when there is a ZAP baseline
-of the base branch, since without one its findings cannot block, so until `fx selftest` makes one the gate's
-`skipped` has `zap: no ZAP baseline of the base branch: run fx selftest to make one; ZAP did not run in this
-gate` (a required ZAP is not missed, and the gate is counted on the machine without ZAP's memory): tell the user
-once that one `fx selftest` makes the gates scan; `"always"`: every gate; `"never"`: no gate, ZAP runs apart from
-the jobs (`fx selftest`, `fx audit-scan`). When the gate cannot read the OpenAPI description, a `zap:` note says
-why (URL, HTTP status, content type, how the answer begins) and the API scan covers the job's routes from the
-permission scope instead of every route. When a job is stuck on a finding the builder shows to be false, or cannot be
+the gate. ZAP runs in a gate as `security.zap_gate` says: `"ask"` (the default, also when the key is missing) as
+the person answered for this job (**Branches: always asked**; `fx show <job>` has it in `zap_in_gate`): yes runs it
+(a `zap: run in this gate: the person chose yes` note says whether its findings can block: without a ZAP baseline
+of the base branch they are only reported), no lists `zap: ZAP not run in this gate: the person chose no for this
+job (fx zap <job> on to change)` in `skipped`, and a job nobody asked (made before 3.21, or unattended) skips it
+with a note naming `fx zap <job> on`: tell the user that once, do not ask in the middle of a gate. `"auto"` only
+when there is a ZAP baseline of the base branch, since without one its findings cannot block, so until `fx
+selftest` makes one the gate's `skipped` has `zap: no ZAP baseline of the base branch: run fx selftest to make
+one; ZAP did not run in this gate`: tell the user once that one `fx selftest` makes the gates scan; `"always"`:
+every gate; `"never"`: no gate, ZAP runs apart from the jobs (`fx selftest`, `fx audit-scan`). A ZAP the setting
+or the answer leaves out is never a missing required scanner, and the gate is counted on the machine without
+ZAP's memory. `python3 ${CLAUDE_SKILL_DIR}/fx zap <job> on|off` changes a job's answer at any time, when the user
+asks (it says what the next gate does; a gate already running keeps what it started with); a rework keeps it.
+When the gate cannot read the OpenAPI description, a `zap:` note says why (URL, HTTP status, content type, how
+the answer begins) and the API scan covers the job's routes from the permission scope instead of every route. When a job is stuck on a finding the builder shows to be false, or cannot be
 done without changing an existing test (a protected path), only a human allows it, and
 only for that job:
 `python3 ${CLAUDE_SKILL_DIR}/fx override <job> --accept <rule id from security.md> --path "<glob>" --reason "<why>"`

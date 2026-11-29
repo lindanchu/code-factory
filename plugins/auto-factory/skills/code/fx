@@ -1991,6 +1991,11 @@ def cmd_branches(ctx, a):
                    "branches as options (the first one recommended), any other branch through Other"}
     if len(names) == 1:
         res.update(branches=per[names[0]], remote_default=defaults[names[0]], configured_base=bases[names[0]])
+    if not job or isinstance(job.get("repos_pending"), list):
+        # asked with the base branches, before fx new or before fx repos (security.zap_gate "ask"): one interaction
+        ask = zap_ask(ctx, names, job)
+        if ask:
+            res["ask_zap"] = ask
     out(res)
 
 
@@ -2204,7 +2209,8 @@ def new_job(ctx, a, claim):
                  (" --repos %s" % shlex.quote(a.repos)) if getattr(a, "repos", None) else "",
                  "".join(" --base %s" % shlex.quote(b) for b in (a.base or [])),
                  (" --phones %s" % a.phones) if getattr(a, "phones", None) else "",
-                 "".join(" --fixes-limit %s" % shlex.quote(x) for x in getattr(a, "fixes_limit", None) or []))})
+                 "".join(" --fixes-limit %s" % shlex.quote(x) for x in getattr(a, "fixes_limit", None) or []) +
+                 ((" --zap %s" % a.zap) if getattr(a, "zap", None) else ""))})
         return
 
     if not baselines_config(ctx):  # with baselines, their pull below brings the factory up to date its own way
@@ -2275,6 +2281,8 @@ def new_job(ctx, a, claim):
         **({"limits_fix": True} if limits_fix else {}),
         **({"perms_task": True} if perms_task else {}),  # a fix task fx wrote: fx repos does not ask for the table
     }
+    if getattr(a, "zap", None):  # the person's answer: does this job's gate run ZAP (security.zap_gate "ask")
+        zap_choice_set(job, a.zap == "yes")
     made = []
     try:
         if change:
@@ -2335,6 +2343,9 @@ def new_job(ctx, a, claim):
         res.update(branch=None, worktree=None, repos_after_intake=True,
                    note="the project has several repositories: intake names the ones this issue needs (REPOS:), then "
                         "fx repos clones them on the bases the user picks")
+    ask = zap_ask(ctx, change or None, job)
+    if ask:  # security.zap_gate "ask" and no --zap: the skill asks the person (with the base branches, when it can)
+        res["ask_zap"] = ask
     out(dict(res, **bl_out))
 
 
@@ -4018,8 +4029,13 @@ def cmd_ctx(ctx, a):
 
 def cmd_show(ctx, a):
     """The job: repos{}, and its first changed repository's fields at the top as well, for readers of a job of one
-    repository."""
-    out(ctx.load(a.job))
+    repository. zap_in_gate: whether its gates run ZAP (security.zap_gate and the person's answer, job["zap"])."""
+    job = ctx.load(a.job)
+    try:
+        words = None if is_review_job(job) else zap_choice_words(ctx, job)
+    except (FxError, OSError, ValueError, KeyError, TypeError, AttributeError):
+        words = None
+    out(dict(job, zap_in_gate=words) if words else job)
 
 
 def cmd_status(ctx, a):
@@ -4378,6 +4394,9 @@ def cmd_result(ctx, a):
                                "branch (one AskUserQuestion, a question per repository), then %s repos %s %s" % (
                                    FX_CMD, job["id"], FX_CMD, job["id"],
                                    " ".join("--base %s=<branch>" % n for n in todo)))
+                ask = zap_ask(ctx, job_names(job, "change") + todo, job)
+                if ask:  # asked in the same AskUserQuestion call as the base branches
+                    res["ask_zap"] = ask
             else:
                 ctx.move(job, "spec", "intake ACCEPT, risk %s" % job["risk"])
                 res["next"] = "spec"
@@ -16512,6 +16531,7 @@ def job_view(factory, project, job, med, rates, queued=None):
             "reason": job.get("handoff_reason"), "pr": job.get("pr_url") or job.get("pr_hint"),
             "split": len(((job.get("split") or {}).get("packages") or {})) or None,
             "packages": board_packages(job), "best_of": job.get("best_of") if not job.get("best_of_done") else None,
+            "zap": job_zap(job),  # the person's answer: does its gate run ZAP (security.zap_gate "ask"); None: not asked
             "repos": [{k: r[k] for k in ("name", "role", "branch", "base", "target", "pr")}
                       for r in job_repo_rows(None, job)] if isinstance(job.get("repos"), dict) else []}
 
@@ -16941,6 +16961,7 @@ const T = {
   active:'Jobs in progress', recent:'Finished recently', none:'No job is running.', eta:'Expected done', left:'left', overdue:'over the usual time',
   questions:'Waiting for your answers to its questions', target:'Waiting for you to pick the branch to push into',
   stale:'No activity since', staleHint:'the Claude Code session may have stopped: /auto-factory:code resume', round:'Round', from:'from',
+  zap:'ZAP in its gate', zapYes:'yes (your choice)', zapNo:'no (your choice)',
   into:'into', typical:'usually', tokens:'tokens', project:'Project', job:'Job', result:'Result', took:'Took', rounds:'Rounds',
   rconflict:'A merge conflict stopped this review: what goes on the ticket is yours to say', rchoose:'Waiting for you to choose which findings to post',
   rconfirm:'Waiting for you to confirm the comment before it goes to Jira', staleReview:'the Claude Code session may have stopped: /auto-factory:review',
@@ -16979,6 +17000,7 @@ const T = {
   active:'Hồ sơ đang xử lý', recent:'Đã xong gần đây', none:'Không có job nào đang chạy.', eta:'Dự kiến xong', left:'còn', overdue:'lâu hơn thường lệ',
   questions:'Chờ bạn trả lời câu hỏi', target:'Chờ bạn chọn nhánh đích để đẩy',
   stale:'Không có hoạt động từ', staleHint:'phiên Claude Code có thể đã dừng: /auto-factory:code resume', round:'Vòng', from:'từ',
+  zap:'ZAP trong gate', zapYes:'có (bạn chọn)', zapNo:'không (bạn chọn)',
   into:'vào', typical:'thường', tokens:'token', project:'Dự án', job:'Job', result:'Kết quả', took:'Thời gian', rounds:'Vòng',
   rconflict:'MR có conflict nên review đã dừng: chờ bạn quyết định ghi gì lên ticket', rchoose:'Chờ bạn chọn finding để post',
   rconfirm:'Chờ bạn xác nhận comment trước khi lên Jira', staleReview:'phiên Claude Code có thể đã dừng: /auto-factory:review',
@@ -17246,7 +17268,8 @@ function jobDetail(v) {
   const rv = v.kind === 'review', st = stale(v);
   const spend = (v.tokens ? compact(v.tokens) + ' ' + L.tokens : '') + (v.cost != null ? ' · ~$' + v.cost : '');
   const facts = rv ? [[L.round, v.round || 0], [L.tokens, spend]] :
-    [[L.round, (v.round || 0) + '/' + (v.max_rounds || '?')], [L.from, v.base], [L.into, v.target], ['', v.branch], [L.tokens, spend]];
+    [[L.round, (v.round || 0) + '/' + (v.max_rounds || '?')], [L.from, v.base], [L.into, v.target], ['', v.branch], [L.tokens, spend],
+     [L.zap, v.zap === true ? L.zapYes : v.zap === false ? L.zapNo : '']];
   return '<div class="detail"><div class="meta" style="margin-top:8px">' + facts.filter(f => f[1]).map(f => '<span>' + esc(f[0]) + ' <b>' +
     (f[0] === '' ? '<code>' + esc(f[1]) + '</code>' : esc(f[1])) + '</b></span>').join('') + (modeOf(v) ? '<span><b>' + esc(modeOf(v)) + '</b></span>' : '') + '</div>' +
     (rv ? mrRows(v) : '') + reposHtml(v) + phasesHtml(v) +
@@ -20110,35 +20133,86 @@ def zap_mode(ctx):
 
 # ZAP was the most of a gate's time and memory (half of its hour, and the most memory a gate held), and without a
 # baseline of the base branch its findings could not block: it decided nothing. security.zap_gate says when a job's
-# gate runs it. "auto" (the default): only once there is a baseline its findings can be told from; "always": every
-# gate, as before; "never": no gate, ZAP is run apart from the jobs (fx selftest, which makes the baseline, and fx
-# audit-scan). fx selftest scans whatever it says.
-ZAP_GATE = ("auto", "always", "never")
+# gate runs it. "ask" (the default, 3.21): the person says for each job, when it starts, whether its gates run ZAP
+# (job["zap"], fx new --zap, fx zap <job> on|off); a job nobody asked runs none. "auto": only once there is a baseline
+# its findings can be told from; "always": every gate, as before 3.20; "never": no gate, ZAP is run apart from the
+# jobs (fx selftest, which makes the baseline, and fx audit-scan). fx selftest scans whatever it says.
+ZAP_GATE = ("ask", "auto", "always", "never")
+ZAP_COST_WORDS = ("ZAP is the costliest part of a gate: tens of minutes, and many GB of memory while it runs, so the "
+                  "machine fits fewer gates at once")
 
 
 def zap_gate(ctx):
-    """security.zap_gate, one of ZAP_GATE; a word fx does not know is the default."""
-    word = str(ctx.c("security.zap_gate", "auto") or "auto").strip().lower()
-    return word if word in ZAP_GATE else "auto"
+    """security.zap_gate, one of ZAP_GATE; missing, or a word fx does not know, is the default ("ask")."""
+    word = str(ctx.c("security.zap_gate", "ask") or "ask").strip().lower()
+    return word if word in ZAP_GATE else "ask"
 
 
-def zap_gate_skip(ctx):
-    """Why a job's gate leaves ZAP out (security.zap_gate), or None when it runs it. auto: no baseline of the base
-    branch from these scans (baseline_state), so nothing ZAP finds could block."""
-    mode = zap_gate(ctx)
-    if mode == "always":
-        return None
-    if mode == "never":
-        return ("ZAP did not run in this gate: security.zap_gate is \"never\", so ZAP runs apart from the jobs: fx "
-                "selftest scans the base branch (and makes the baseline), fx audit-scan scans a whole branch")
+def job_zap(job):
+    """The person's answer for this job's gates (security.zap_gate "ask"): True (run ZAP), False, or None when nobody
+    was asked (a job made before 3.21, or without asking). A rework keeps it: it is the same job."""
+    z = (job or {}).get("zap")
+    return z["run"] if isinstance(z, dict) and isinstance(z.get("run"), bool) else None
+
+
+def zap_choice_set(job, run_):
+    job["zap"] = {"run": bool(run_), "by": "person", "at": now()}
+
+
+def zap_no_baseline(ctx):
+    """Why ZAP's findings cannot block in a gate now (no baseline of the base branch from these scans), or None."""
     state = baseline_state(ctx, "zap")[0]
     if state == "ok":
         return None
-    return ("no ZAP baseline of the base branch%s: run fx selftest to make one; ZAP did not run in this gate "
-            "(security.zap_gate is \"auto\": without a baseline its findings could not block; \"always\" runs it "
-            "anyway)" % {"old": " (the one there is from before 1.3.0)",
-                         "other": " from these scan settings (the one there came from other scans: fx or the "
-                                  "settings changed since)"}.get(state, ""))
+    return "no ZAP baseline of the base branch%s" % {
+        "old": " (the one there is from before 1.3.0)",
+        "other": " from these scan settings (the one there came from other scans: fx or the settings changed "
+                 "since)"}.get(state, "")
+
+
+def zap_gate_skip(ctx, job=None):
+    """Why a job's gate leaves ZAP out (security.zap_gate), or None when it runs it. ask: the person's answer for this
+    job (job_zap), no answer is no ZAP; auto: no baseline of the base branch from these scans (baseline_state), so
+    nothing ZAP finds could block."""
+    mode = zap_gate(ctx)
+    if mode == "always":
+        return None
+    if mode == "ask":
+        run_, jid = job_zap(job), (job or {}).get("id") or "<job>"
+        if run_ is True:
+            return None
+        if run_ is False:
+            return "ZAP not run in this gate: the person chose no for this job (fx zap %s on to change)" % jid
+        return ("ZAP not run in this gate: nobody said whether this job's gate runs ZAP (security.zap_gate is \"ask\", "
+                "and the job has no answer: it was made before 3.21, or without asking); fx zap %s on runs it in the "
+                "next gate" % jid)
+    if mode == "never":
+        return ("ZAP did not run in this gate: security.zap_gate is \"never\", so ZAP runs apart from the jobs: fx "
+                "selftest scans the base branch (and makes the baseline), fx audit-scan scans a whole branch")
+    why = zap_no_baseline(ctx)
+    if not why:
+        return None
+    return ("%s: run fx selftest to make one; ZAP did not run in this gate (security.zap_gate is \"auto\": without a "
+            "baseline its findings could not block; \"always\" runs it anyway)" % why)
+
+
+def zap_gate_ran_note(ctx, job):
+    """The note of a gate that runs ZAP because the person said yes for the job (security.zap_gate "ask"), or None."""
+    if zap_gate(ctx) != "ask" or job_zap(job) is not True:
+        return None
+    why = zap_no_baseline(ctx)
+    return "zap: run in this gate: the person chose yes for this job (fx zap %s off to change)%s" % (
+        job.get("id") or "<job>",
+        "; %s, so its findings are reported, not blocking (fx selftest makes one)" % why if why else
+        "; the base branch has a ZAP baseline, so what ZAP finds that is new can block")
+
+
+def zap_gate_ctxs(ctx, job):
+    """The repositories whose app a job's gate scans, each as its ctx: the first changed one in a job of one
+    repository, every changed one otherwise."""
+    if len(job_order(job)) <= 1:
+        return [repo_ctx(ctx, job_primary(job)) if len(ctx.repos) > 1 else ctx]
+    return [repo_ctx(ctx, n) for n in job_names(job, "change")]
 
 
 def gate_zap_planned(ctx, job):
@@ -20147,13 +20221,97 @@ def gate_zap_planned(ctx, job):
     try:
         if lane_skips(job, "zap"):
             return False
-        if len(job_order(job)) <= 1:
-            ctxs = [repo_ctx(ctx, job_primary(job)) if len(ctx.repos) > 1 else ctx]
-        else:
-            ctxs = [repo_ctx(ctx, n) for n in job_names(job, "change")]
-        return any(rc.c("app.up") and scanners_on(rc)["zap"] and not zap_gate_skip(rc) for rc in ctxs)
+        return any(rc.c("app.up") and scanners_on(rc)["zap"] and not zap_gate_skip(rc, job)
+                   for rc in zap_gate_ctxs(ctx, job))
     except (FxError, OSError, ValueError, KeyError, TypeError, AttributeError):
         return True
+
+
+def zap_ask(ctx, names=None, job=None):
+    """What the skill asks the person when security.zap_gate is "ask" and the job (or the one fx new is about to
+    make) has no answer yet: whether this job's gates run ZAP. {"baseline": whether every repository asked about has
+    a ZAP baseline of its base branch (so ZAP's findings can block), "why": the words for the question, "yes"/"no":
+    how to record the answer, and "repos" when several}; None when there is nothing to ask (another zap_gate, no app
+    or ZAP off, or the job answered already). names: the repositories the job changes, when known."""
+    if job is not None and job_zap(job) is not None:
+        return None
+    try:
+        if len(ctx.repos) > 1:
+            pairs = [(n, repo_ctx(ctx, n)) for n in (names or ctx.repo_names()) if n in ctx.repo_names()]
+        else:
+            pairs = [(None, ctx)]
+        asked = [(n, rc) for n, rc in pairs if zap_gate(rc) == "ask" and rc.c("app.up") and scanners_on(rc)["zap"]]
+        states = {n: not zap_no_baseline(rc) for n, rc in asked}
+    except (FxError, OSError, ValueError, KeyError, TypeError, AttributeError):
+        return None
+    if not asked:
+        return None
+    baseline = all(states.values())
+    if baseline:
+        why = "the base branch has a ZAP baseline from these scan settings: what ZAP finds that is new can block the job"
+    elif not any(states.values()):
+        why = ("there is no ZAP baseline of the base branch from these scan settings (fx selftest makes one): ZAP's "
+               "findings would be reported to the reviewers, not block the job")
+    else:
+        why = ("%s ha%s a ZAP baseline of the base branch (its new findings can block); %s ha%s none (fx selftest makes "
+               "one), so there ZAP's findings would only be reported" % (
+                   ", ".join(n for n in states if states[n]), "s" if sum(states.values()) == 1 else "ve",
+                   ", ".join(n for n in states if not states[n]), "s" if list(states.values()).count(False) == 1
+                   else "ve"))
+    jid = (job or {}).get("id")
+    res = {"baseline": baseline, "why": "%s. %s" % (why, ZAP_COST_WORDS),
+           "yes": "%s zap %s on" % (FX_CMD, jid) if jid else "--zap yes",
+           "no": "%s zap %s off" % (FX_CMD, jid) if jid else "--zap no"}
+    if len(ctx.repos) > 1:  # each repository asked about, and whether it has a baseline
+        res["repos"] = states
+    return res
+
+
+def zap_choice_words(ctx, job):
+    """Whether this job's gates run ZAP, as the settings and the person's answer say: for fx zap and fx show."""
+    said = {True: "yes", False: "no", None: "not asked"}[job_zap(job)]
+    words = []
+    try:
+        ctxs = zap_gate_ctxs(ctx, job)
+    except (FxError, KeyError, TypeError, AttributeError):
+        ctxs = [ctx]
+    for rc in ctxs:
+        mode, who = zap_gate(rc), ("%s: " % rc.scope) if isinstance(rc, RepoCtx) and len(ctxs) > 1 else ""
+        if not (rc.c("app.up") and scanners_on(rc)["zap"]):
+            words.append("%sno ZAP in any gate (no app.up, or ZAP turned off)" % who)
+        elif mode == "ask":
+            skip = zap_gate_skip(rc, job)
+            words.append("%sthe person's answer for this job: %s; the next gate %s%s" % (
+                who, said, "does not run ZAP" if skip else "runs ZAP",
+                (" (%s, so its findings are reported, not blocking)" % zap_no_baseline(rc)) if not skip and
+                zap_no_baseline(rc) else ""))
+        else:
+            words.append("%ssecurity.zap_gate is \"%s\": %s; this job's answer (%s) counts only when it is \"ask\"" % (
+                who, mode, {"always": "every gate runs ZAP", "never": "no gate runs ZAP",
+                            "auto": "the next gate %s" % ("does not run ZAP (%s)" % zap_no_baseline(rc)
+                                                          if zap_no_baseline(rc) else "runs ZAP")}[mode], said))
+    if lane_skips(job, "zap"):
+        words.append("the light lane leaves ZAP out of this job")
+    return "; ".join(words)
+
+
+def cmd_zap(ctx, a):
+    """fx zap <job> [on|off]: whether this job's gates run ZAP (security.zap_gate "ask"), at any time of the job; a
+    gate already running keeps what it started with. Without on or off: what it is now."""
+    job = ctx.load(a.job)
+    if is_review_job(job):
+        raise FxError("%s is a review of a colleague's merge request: it has no gate, and its scans run no ZAP"
+                      % job["id"], code=3)
+    if a.state is None:
+        out({"ok": True, "job": job["id"], "zap": job.get("zap"), "mode": zap_gate(ctx),
+             "says": zap_choice_words(ctx, job)})
+        return
+    before = job_zap(job)
+    zap_choice_set(job, a.state == "on")
+    ctx.save(job, "ZAP in this job's gates: %s (the person's choice)" % ("yes" if a.state == "on" else "no"))
+    out({"ok": True, "job": job["id"], "zap": job["zap"], "was": {True: "on", False: "off", None: None}[before],
+         "mode": zap_gate(ctx), "says": zap_choice_words(ctx, job) + " (a gate already running keeps what it started "
+                                                                    "with)", "next": "go on with the job"})
 
 
 def zap_runs(ctx, target, api_file=None, web_plan=None):
@@ -21545,8 +21703,13 @@ def run_security(ctx, job, rdir, app_url_, whole=False, zap_from=None, stack=Non
     missed = {}  # enabled scanners that could have run here but did not (missing, failed): name -> why
     no_docker = None
     # A change the scope leaves to the base branch's scan (scope skip) says so as before: there was nothing to scan.
-    gate_off = zap_gate_skip(ctx) if gate and not whole and sc["zap"] and app_url_ and not (scope or {}).get("skip") \
-        else None
+    gate_off = zap_gate_skip(ctx, job) if gate and not whole and sc["zap"] and app_url_ and \
+        not (scope or {}).get("skip") else None
+    # Run because the person said yes for this job (security.zap_gate "ask"): the report says so, and whether it can block.
+    chosen = zap_gate_ran_note(ctx, job) if gate and not whole and sc["zap"] and app_url_ and not gate_off and \
+        not (scope or {}).get("skip") else None
+    if chosen:
+        notes.append(chosen)
     zap_scan = {}  # when the ZAP reports this round is judged by were made, and from which round they are when not this one
 
     def off(name):
@@ -21713,22 +21876,26 @@ def run_security(ctx, job, rdir, app_url_, whole=False, zap_from=None, stack=Non
         zap_scoped = {"kind": scope.get("kind"), "why": scope.get("why") or scope.get("skip")}
         if scope.get("kind") == "affected":
             zap_scoped.update(routes=len(scope.get("web_routes") or []), of=scope.get("total"))
+        if chosen:
+            zap_scoped["chosen"] = True
     return {"findings": findings, "blocking": blocking, "skipped": skipped, "notes": notes, "zap_scoped": zap_scoped,
             "missed": sorted(missed), "required_failed": required_failed, "ran": sorted(ran), "zap_scan": zap_scan or None,
             "flags": sorted({f["path"] for f in findings if f.get("look") and not f.get("accepted")})}
 
 
 def zap_scope_words(zs):
-    """One line on what ZAP scanned for a job: for security.md and the pull request."""
+    """One line on what ZAP scanned for a job: for security.md and the pull request. chosen: it ran because the person
+    said yes for this job (security.zap_gate "ask")."""
+    chosen = "; ZAP ran in this gate because the person chose yes for this job" if zs.get("chosen") else ""
     if zs.get("kind") == "affected":
         return ("affected: the attack and the browser crawl covered %s of %s routes, the ones this change reaches (%s); "
-                "the classic spider and the passive rules covered the whole app" % (
-                    zs.get("routes"), zs.get("of") or "the app's", zs.get("why")))
+                "the classic spider and the passive rules covered the whole app%s" % (
+                    zs.get("routes"), zs.get("of") or "the app's", zs.get("why"), chosen))
     if zs.get("kind") == "skip":
         return "not run: %s; the base branch's scan stands" % zs.get("why")
     if zs.get("kind") == "off":
         return "not run: %s" % zs.get("why")
-    return "full: the whole app (%s)" % zs.get("why")
+    return "full: the whole app (%s)%s" % (zs.get("why"), chosen)
 
 
 SECURITY_ROWS = 300
@@ -33000,7 +33167,10 @@ def repo_security_gaps(ctx):
             gaps.append("Docker is not running: no ZAP")
         if zap_mode(ctx) != "full":
             gaps.append("security.zap_mode is baseline: ZAP does not try attacks such as SQL injection or XSS")
-        if zap_gate(ctx) == "never":
+        if zap_gate(ctx) == "ask":
+            gaps.append("security.zap_gate is ask: a job's gate runs ZAP only when the person said yes for that job "
+                        "(asked when the job starts; fx zap <job> on|off), and a job nobody asked runs none")
+        elif zap_gate(ctx) == "never":
             gaps.append("security.zap_gate is never: no job's gate runs ZAP; fx selftest and fx audit-scan scan the "
                         "base branch")
         elif zap_gate(ctx) == "auto" and baseline_state(ctx, "zap")[0] != "ok":
@@ -33587,7 +33757,15 @@ def build_parser():
     s.add_argument("--fixes-limit", action="append", metavar="MODULE/PARAMETER",
                    help="the Jira issue is the fix of this MISSING limit (fx limits tasks): it may start while the "
                         "limits stop every other job, and keeps its Jira link (repeatable)")
+    s.add_argument("--zap", choices=["yes", "no"],
+                   help="the person's answer: does this job's gate run ZAP (security.zap_gate \"ask\", asked per job; "
+                        "fx zap <job> on|off changes it later)")
     s.set_defaults(fn=cmd_new)
+    s = sub.add_parser("zap", help="whether this job's gates run ZAP (security.zap_gate \"ask\"): the person's answer")
+    s.add_argument("job")
+    s.add_argument("state", nargs="?", choices=["on", "off"], help="on: the next gate runs ZAP; off: it does not; "
+                                                                    "none: say what it is now")
+    s.set_defaults(fn=cmd_zap)
     s = sub.add_parser("repos", help="clone the repositories intake named (or more) on the bases the user picked")
     s.add_argument("job")
     s.add_argument("--base", action="append", metavar="REPO=BRANCH", help="a repository and its base branch "

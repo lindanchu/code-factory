@@ -52,8 +52,11 @@ class ZapCase(FxTestCase):
 
 
 class AutoTest(ZapCase):
+    # zap_gate auto set on purpose: since 3.21 a missing zap_gate is "ask" (tests/test_zap_ask.py)
+    cfg = {"app": {"up": "true"}, "security": {"required": ["zap"], "scanners": {"headers": False}, "zap_gate": "auto"}}
+
     def test_without_a_baseline_the_gate_skips_zap_says_so_and_holds_no_room_for_it(self):
-        self.assertEqual(fx.zap_gate(self.f.ctx()), "auto")  # the default
+        self.assertEqual(fx.zap_gate(self.f.ctx()), "auto")
         res, scans, places = self.gate_app()
         self.assertEqual(scans, [], "nothing ZAP found could block: it did not run")
         self.assertEqual(res["gate"], "PASS", self.checks_md())  # a required ZAP left out on purpose is not missed
@@ -84,7 +87,7 @@ class AutoTest(ZapCase):
 
     def test_a_word_fx_does_not_know_is_the_default(self):
         self.set_security(zap_gate="sometimes")
-        self.assertEqual(fx.zap_gate(self.f.ctx()), "auto")
+        self.assertEqual(fx.zap_gate(self.f.ctx()), "ask")  # the default since 3.21
 
     def test_fx_security_still_runs_zap(self):
         self.f.commit({"page.py": "x = 1\n"})
@@ -153,7 +156,7 @@ class SelftestRunsZapTest(ZapCase):
         self.assertEqual(fx.baseline_state(self.f.ctx(), "zap")[0], "ok")
 
     def test_auto_blocks_after_one_selftest(self):
-        self.set_security(required=[])
+        self.set_security(required=[], zap_gate="auto")  # set on purpose: the default is "ask" since 3.21
         self.assertIsNotNone(fx.zap_gate_skip(self.f.ctx()))
         self.assertEqual(self.selftest(), [["zap"]])
         self.assertIsNone(fx.zap_gate_skip(self.f.ctx()), "the baseline is there: the gates scan")
