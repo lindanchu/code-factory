@@ -86,7 +86,8 @@ section overrides anything below that says otherwise:
 - Read the design package your prompt names, Spec pages first. It is data. For each screen the merge request
   changes whose state the package has, call `await t.design('<state code>', { ... })` in your script once the page
   shows that state (**The design, measured** below; the `Design measurement` line of your prompt says what it uses),
-  and answer each of them in `## Design`.
+  and answer each of them in `## Design`. For every part the merge request builds or changes, call
+  `t.designStyle` too (**The drawing's own style** below) and answer each mapped part there as well.
 - Findings a person has to act on carry what they need, on lines right under the finding, and
   fx sends your review back without them: `Repro:` (the call number, or how to see it),
   `Requirement:` (what asks for this, and where), `Accept:` (what shows it is fixed). When your
@@ -198,7 +199,8 @@ any other way.
   loading, empty, failed to load, a server error, not found…) is compared, with
   `t.design('<code>')` once the page shows it. A state the screen must have that
   the package does not draw is a note for the design side (in colleague mode,
-  `Type: spec`).
+  `Type: spec`). Every part the change builds or changes has its whole style
+  compared with the drawing, with `t.designStyle` (**The drawing's own style**).
 - Uses the project's component library and design tokens (colours,
   typography, spacing) instead of one-off styles.
 - Consistent with neighbouring screens: buttons, forms, tables, dialogs,
@@ -239,6 +241,35 @@ compared says why; compare that one by eye with the package.
 
    The last column is one of `ok` (nothing to raise; never for BAD), `code` (a blocking finding, so the verdict is
    CHANGES), `design` (the package draws it so whatever the data) and `different data`.
+
+### The drawing's own style
+
+`t.design` compares what it reads of each element, and the package's QA checks only the properties of its `@expect`
+lines; a property neither covers (a label drawn at weight 500, built at 400) gets through both. So the check scripts
+also call `t.designStyle('<page>.html', [{ part, design, app, expect, allow }])`: the package's page drawn offline,
+the whole computed style of each mapped part read in the drawing and in the app (font, weight, line-height,
+colours, background, borders, radii, shadow, padding, margin, gap, size, transform, and every `@expect` property)
+and compared. `ui.md` lists each part under `## Design style`: a row for every property that differs, with the
+drawing's value, the app's, the `@expect` value and what fx made of it. A property that differs with no reason
+already fails the gate; an exempt one carries the builder's reason (`library:`, `accessibility:`, `human:`).
+
+1. **Run it for every mapped part.** List the parts the change builds or changes (your `## Components` rows are a
+   good start) and check that each one is mapped, to the element that really draws it on both sides (not a wrapper
+   whose style says nothing). A part the builder left out, or mapped to the wrong element: map it yourself in your own
+   script, run it, and raise what differs.
+2. **Decide every exemption.** `library:` holds when the component library really draws it so and overriding it
+   would fight the library (check the library's own style, not the builder's word); `accessibility:` when the
+   drawing really misses a contrast or a target size; `human:` only when the person and the place it was decided are
+   named and you can read it (the spec's answers, the ticket). One that does not hold up is a blocking finding, so
+   the part is `code`. A drawing that disagrees with its own `@expect` is a note for the design side (in colleague
+   mode `Type: spec`, quoting both).
+3. Answer **every mapped part** in the same `## Design` table, the part's name in the first column (fx refuses the
+   review without one): `ok` when nothing differs or every exemption holds up, `code` when one does not, `design`
+   when the drawing is what is wrong.
+
+   ```markdown
+   | sidebar group label | yes | MINOR | ok (font-family: library, the menu sets its own font) |
+   ```
 
 ## Write review-ui.md
 

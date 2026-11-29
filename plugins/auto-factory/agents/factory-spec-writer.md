@@ -246,6 +246,15 @@ When the job has a design package with a state table, give each screen of the pl
 package (`design: PD-6`), so the check measures it against the design; a screen whose state the package does not
 have says `design: none (why)`, and the UI reviewer compares it by eye.
 
+When the job has a design package, plan the full style comparison too: for each screen, map every part the job builds
+or changes (a label, a button, a menu item, a field, a card) to the page of the package that draws it and the element
+there, with the part's `@expect` lines when the package's QA wrote some (`style: Components.html, sidebar group label
+= .nav-group .label, @expect font-size 11px, letter-spacing 0.06em`). The check reads the drawing's whole computed
+style for each mapped part (font, weight, line-height, colours, background, borders, radii, shadow, spacing, size,
+transform), not only what `@expect` lists, and any property that differs fails it. A difference the job must keep
+(the component library draws it so, accessibility needs it, a person decided it) is written next to the part with
+its reason (`allow font-family: library: …`); one nobody has decided yet is a question, not an assumption.
+
 ## Write spec.md
 
 The first line is read by a script and must be exactly `SPEC: READY` or
@@ -283,6 +292,7 @@ Factories / fixtures: <existing ones, or new ones to add>
 
 ## UI check plan
 - Screen …: log in as …, do …, expect …; states: empty, loading, failed to load, many; design: PD-6
+  - style: Components.html, sidebar group label = .nav-group .label, @expect font-size 11px, letter-spacing 0.06em
 
 ## UI text
 | Text | Where it shows | Source |
