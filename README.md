@@ -1309,6 +1309,18 @@ stay `opus` there. To have them on Sonnet too, set both to `"sonnet"`, commit an
 - The VM's memory: one box per job at once (and per candidate or package). Its 6 GB held three small web
   jobs at once with room to spare (above); since 3.13 you choose it, from what fx measured (below).
 
+### Upgrading to 3.21.0: ZAP in a job's gate is asked per job
+
+- `security.zap_gate` gains `"ask"`, which is now what a missing key means. When a job starts, the skill asks together
+  with the base branch whether that job's gate runs ZAP, and says whether its findings could block (whether a ZAP
+  baseline of the base branch exists). The answer is kept in the job: `fx new --zap yes|no`, or `fx zap <job> on|off`
+  at any time; a rework keeps it. With no answer (an unattended run) the gate skips ZAP and says how to turn it on.
+- Jobs started before this version have no answer, so their gates skip ZAP and name `fx zap <job> on`.
+- `"auto"`, `"always"` and `"never"` behave exactly as in 3.20.0 and are never asked. A factory initialised from the
+  3.20.0 template has `"zap_gate": "auto"` in factory.json: remove it, or set `"ask"`, to be asked per job.
+- A handed-off job's clone that could be neither deleted nor moved aside (files a container wrote as another user) is
+  no longer marked removed, and a rework over it stops with an error naming the folder instead of a traceback (#54).
+
 ### Upgrading to 3.20.0: ZAP in a gate only when it can block
 
 - ZAP no longer runs in a job's gate until the base branch has a ZAP baseline (#53): the new `security.zap_gate`
