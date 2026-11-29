@@ -43,10 +43,17 @@ def is_listening(port):
 
 
 class SandboxCase(ReviewCase):
+    jobs = "box"  # these tests run the review in its box (factory.json "sandbox": {"jobs": "box"}); None: the default
+
     def setUp(self):
         super().setUp()
         self.server = os.path.join(self.tmp, "server.py")
         write(self.server, SERVER)
+        if self.jobs:
+            path = os.path.join(self.f.factory, "factory.json")
+            cfg = load_json(path)
+            cfg.setdefault("sandbox", {})["jobs"] = self.jobs
+            write(path, json.dumps(cfg))
         self.set_app(up="%s %s {port}" % (sys.executable, self.server), health="/health")
 
     def set_app(self, **app):

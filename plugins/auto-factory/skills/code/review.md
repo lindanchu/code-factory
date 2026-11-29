@@ -18,9 +18,11 @@ has its own folder under `jobs/_reviews/` and never goes through the gate. Write
   error and what its `next` asks, and stop there. That also holds when the user asks you to
   "just review it": explain that the flow is the review, and run it.
 - **The code runs, or the review says it did not.** Nothing is decided from reading alone: fx
-  starts the code in a throw-away sandbox and a runner calls the real API, each call logged by
-  fx. Only `fx` starts the sandbox, and the only way past it is step 5 below. No agent and no
-  command of yours installs, starts or calls anything of the project outside it.
+  starts the code in a throw-away sandbox (its own clone, ports and app on this machine, or a
+  box in the sandbox VM when factory.json says `"sandbox": {"jobs": "box"}`) and a runner calls
+  the real API, each call logged by fx. Only `fx` starts the sandbox, and the only way past it
+  is step 5 below. No agent and no command of yours installs, starts or calls anything of the
+  project outside it.
 - **One question at a time: explain first, then ask.** In a review each AskUserQuestion carries one
   decision. Never a batch, and never a `multiSelect` of findings. This overrides the batching allowed
   elsewhere in this file. Explain the decision in the chat first, then open AskUserQuestion straight
@@ -101,19 +103,22 @@ board that agent has finished.
      tool cannot download them. Ask the user for the path of each one that applies, and which version
      when there are several. Run `fx review design <id> --zip <path>`, or, in their words, `--none
      --reason "..."`, then the sandbox command again.
-   - Exit code 3 with `next: ask-no-sandbox`: **stop**. Do not start anything yourself. Tell the
+   - Exit code 3 with `next: ask-no-sandbox` (the code would not start, or, in box mode, there is
+     no sandbox VM): **stop**. Do not start anything yourself. Tell the
      user the `error` and the `log`, and ask with AskUserQuestion: fix it and try again (the
      sandbox command again; a missing or stopped sandbox VM: `fx sandbox install`, with their yes,
      /auto-factory:code install step 7) / go on without running the code / run it on this machine
-     without isolation / stop the review (`fx review close <id>`). Going on or running it here
+     without isolation (only when fx gives `or_on_host`: in box mode) / stop the review (`fx review close <id>`). Going on or running it here
      takes their reason in their own words: run the `then` command (without running) or the
      `or_on_host` command (on this machine), each with `--reason` and the `waive` code. The ticket
      says which, and why. Never choose this yourself, and never because it would be quicker.
-     Running on this machine gives the colleague's code (its install scripts above all) this
-     machine's files and network: say so in the question.
-   - Everything of the merge request runs in its review's box in the sandbox VM (setup, the app,
-     the repository's checks, the runner's `exec` and the browser of `review ui`); a mobile app and
-     a desktop app's real build run on this machine against the box's API, and the comment says so.
+     In box mode, running on this machine gives the colleague's code (its install scripts above
+     all) this machine's files and network: say so in the question.
+   - Everything of the merge request (setup, the app, the repository's checks, the runner's `exec`
+     and the browser of `review ui`) runs on this machine, in the review's own clone and ports, as
+     a job's commands do. In box mode it runs in its review's box in the sandbox VM instead; a
+     mobile app and a desktop app's real build then still run on this machine against the box's
+     API, and the comment says so.
 6. **Run:** at `next: runner`, `fx review ctx <id> --agent runner`, spawn it, then `fx review
    result <id>`. Exit code 6 with `retry_agent`: respawn it, giving it fx's error, up to twice. If
    it still does not pass, treat it as `ask-no-sandbox`: tell the user and ask. Tell the user in

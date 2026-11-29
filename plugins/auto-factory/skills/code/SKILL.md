@@ -60,11 +60,18 @@ them to create a separate repository for the factory (for example
 
 ## Ground rules
 
-- **The job's box.** A job's project commands (setup, the agents' `fx run --job`, the gate's
-  checks, e2e, seed.sh, the app) run in a box of their own in the sandbox VM, never on this
-  machine: an install script there finds no key of this machine, and the box reaches the
-  package registries only during an install. Any fx command of a job that answers exit code 3
-  with `next: ask-no-sandbox` has run nothing of the job: **stop** and ask the user with
+- **Where a job's commands run.** A job's project commands (setup, the agents' `fx run --job`,
+  the gate's checks, e2e, seed.sh, the app), a candidate's and a package's, a review's of a
+  colleague's merge request (`fx review sandbox`) and `fx audit-scan`'s run on this machine,
+  through fx. No sandbox is needed for them and no stop asks about one. A job that still had
+  a box from before (3.17 or box mode) loses it at its next step, since its clones here are
+  its files: `fx setup <job>` then installs here by itself; any other step answers exit code
+  3 with `next: setup` once: run its `command`, then the step again.
+  **Boxes (opt-in).** A factory whose factory.json says `"sandbox": {"jobs": "box"}` runs
+  them instead in a box of their own in the sandbox VM, as fx 3.8 to 3.17 did: an install
+  script there finds no key of this machine, and the box reaches the package registries
+  only during an install. Only then: any fx command of a job that answers exit code 3 with
+  `next: ask-no-sandbox` has run nothing of the job: **stop** and ask the user with
   AskUserQuestion: set up the sandbox (`fx sandbox install`, with their yes, as in
   /auto-factory:code install step 7) and run the same command again / run this job on this
   machine without isolation / stop. Running it here takes their reason in their own words:
@@ -73,8 +80,8 @@ them to create a separate repository for the factory (for example
   be quicker. A mobile app's build and a desktop app's real Windows build still run on this
   machine (their API in the box); the pull request says so.
 
-- **The sandbox's size.** How much of this machine the sandbox VM may have is the user's
-  to say, never yours. When `fx sandbox install` or `reset` answers exit code 2 with
+- **The sandbox's size.** (Only where the sandbox VM is installed.) How much of this machine
+  the sandbox VM may have is the user's to say, never yours. When `fx sandbox install` or `reset` answers exit code 2 with
   `next: ask-size` (the first time on a machine), a gate answers `void: true` with `next:
   ask-size` (the VM ran out of memory), or `fx sandbox status` or `fx doctor` has a
   `size_note`: run `fx sandbox size` and ask with AskUserQuestion how much memory and how
@@ -83,11 +90,11 @@ them to create a separate repository for the factory (for example
   (`machine`), the most it can give (`most_gib`) and that the user may type their own. On
   Linux and WSL also say its `memory_note`: what the VM touches stays taken from the machine.
   Then `fx sandbox install --memory <GiB> --cpus <n>` with their answer. Its `next:
-  ask-restart`: jobs' boxes run in the VM and the new size restarts it; ask whether now
+  ask-restart`: what runs in the VM (jobs' boxes, in box mode) stops when the new size restarts it; ask whether now
   (their running commands stop, and start again at their next command: then add
-  `--restart`) or later. A web's and a desktop app's browsers run in the VM; a mobile app's
-  phones and build, and a desktop app's real Windows build, run on this machine (or on
-  Windows), and fx leaves them what they were measured to use.
+  `--restart`) or later. In box mode a web's and a desktop app's browsers run in the VM; a
+  mobile app's phones and build, and a desktop app's real Windows build, run on this machine
+  (or on Windows), and fx leaves them what they were measured to use.
 
 - fx is the script next to this file. Run it exactly as
   `python3 ${CLAUDE_SKILL_DIR}/fx <command> ...` from the factory repository
@@ -135,9 +142,9 @@ them to create a separate repository for the factory (for example
     another tool stopped, a process that was killed: what fx saw is in the
     `outside-stop.json` it names in `kept`); or the machine was too small for it (the
     sandbox VM killed processes for memory, or every failed test is a browser that
-    crashed: `machine-short.json`); or the job's box lost its runtime (the VM restarted
-    containerd or Sysbox under it: fx makes the box again, with the job's setup, before
-    the next run). The round does not count and no builder is
+    crashed: `machine-short.json`); or, in box mode, the job's box lost its runtime (the VM
+    restarted containerd or Sysbox under it: fx makes the box again, with the job's setup,
+    before the next run). The round does not count and no builder is
     needed: never spawn one for it. Tell the user what fx said. `next: gate` → run
     `fx gate <job>` again once; `next: pr` → nothing was pushed, run the same `fx pr`
     again once; `next: stop` → stop and wait for the user; `next: login` → **Scanner
@@ -1042,8 +1049,8 @@ reviewers and the pull requests use them:
    once (`skipped: already done` after that; `fx setup <job> --repo <repo> --force` runs one repository's setup
    again, after its script changed). On failure stop and give the user the log path (`log`, or `logs` per
    repository) and the network error fx names, if any. Tell the user its `warnings` (a Node older than the
-   project asks for, apps that did not start while their images could still be pulled). It runs in the job's own box in the sandbox
-   VM, like everything of the job after it (see **The job's box**).
+   project asks for, apps that did not start while their images could still be pulled). It runs on this machine, like
+   everything of the job after it, or in the job's own box in box mode (see **Where a job's commands run**).
 2. `python3 ${CLAUDE_SKILL_DIR}/fx ctx <job> --agent builder`.
 3. If it returned `resume_agent_id` **and** you started that builder in this
    conversation: continue it with SendMessage to that id, using `task` as the
@@ -1118,9 +1125,9 @@ says so, `python3 ${CLAUDE_SKILL_DIR}/fx rounds <job> --give-back <n,...> --reas
 the first run prints `would_give_back` and a `confirm` code; ask the user with AskUserQuestion, naming each round and
 why it failed; only on yes run its `then` with their words in `--approved`. The rounds stop counting; a job that went to
 its pull request for want of rounds, with nothing pushed, goes back to build, and its next gate is a real round.
-`fx rounds <job>` alone shows the rounds. A gate that fails because the job's box has no network (`void: true`, `next: stop`) is the factory's
-script to fix (fetch at setup, another repository through `repos[].needs`), never a builder's.
-A box that cannot run anything any more (every command fails, a setup's images are gone) is made again by fx itself
+`fx rounds <job>` alone shows the rounds. In box mode (`"sandbox": {"jobs": "box"}`): a gate that fails because the job's box has
+no network (`void: true`, `next: stop`) is the factory's script to fix (fetch at setup, another repository through
+`repos[].needs`), never a builder's. A box that cannot run anything any more (every command fails, a setup's images are gone) is made again by fx itself
 before the job's next command; `python3 ${CLAUDE_SKILL_DIR}/fx sandbox box --job <job> --recreate` does it on demand,
 with each repository's setup, and leaves every other box and the VM as they are.
 

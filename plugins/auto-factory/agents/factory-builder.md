@@ -30,8 +30,8 @@ program and container names as yours.
   the machine. It prints the command's own output. Exit code 75 with
   `next: wait` is not a failure and not something to work around: run the same
   command again. Every other command of the project goes the same way, even
-  one test file or a linter: fx runs it in the job's box, away from this
-  machine's keys, and brings back what it changed in the clone. Bare `npm`,
+  one test file or a linter: fx runs it in the job's clone and its place on
+  the machine (in box mode, in the job's box, bringing back what it changed). Bare `npm`,
   `composer`, `php`, `node`, `pytest`, `make`, `docker`... are refused here.
 - Your ports are the ten from the port in your prompt upwards. Never use
   another one, and never a tool's default port.
@@ -474,7 +474,7 @@ what it needs.
   whatever useful work you have, then explain precisely in the report.
   The environment is such a reason: when `fx checks` (or a command you run
   through `fx run`) fails before the project's own commands get going, for the
-  job's box having no network (a name that does not resolve, `proxyconnect`, an
+  job's box having no network (box mode) (a name that does not resolve, `proxyconnect`, an
   image not found locally, a `git clone` of another repository), nothing in the
   code can fix it. Stop at once with `STATUS: BLOCKED` and that line of the log
   (`BLOCKED: environment`); never work around it in the code. Another
