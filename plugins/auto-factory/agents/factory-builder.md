@@ -428,6 +428,16 @@ and say so under "UI check" in the report):
   your code causes. A difference the package draws that way whatever the data, or one that comes from data the two
   images do not share, is not yours to hide: leave the code as the spec wants it, and name it with both values under
   `## Notes for reviewers`. A heavy difference does not stop the gate: the UI reviewer decides each one.
+- **Design style.** When that line names `t.designStyle`, call it once the page shows each part the plan maps
+  (`style:` lines), and map every part you build or change even where the plan forgot one:
+  `await t.designStyle('<page>.html', [{ part: '<name>', design: '<selector in the drawing>', app: '<selector on
+  the page>', expect: { <the part's @expect lines> } }])`. It draws the package's page offline and compares the
+  whole computed style of the two elements (font, weight, line-height, colours, background, borders, radii, shadow,
+  spacing, size, transform), not only the `@expect` properties. Unlike `t.design`, a property that differs fails the
+  gate: fix the code. Only a difference you must keep goes in `allow: { '<property>': '<kind>: why' }`, the kind
+  being `library` (the component library draws it so, and overriding it would fight the library), `accessibility`
+  (a contrast or a target size the drawing misses) or `human` (a person decided: say who and where, such as the
+  spec's answer); never to make the check pass. Each exemption also goes under `## Notes for reviewers`.
 - **Run it** with the `ui` command in your prompt (`--seed` loads the scenario
   first). It writes screenshots, console and network errors and accessibility
   violations. Open only the screenshots of a failed step, of a screen whose

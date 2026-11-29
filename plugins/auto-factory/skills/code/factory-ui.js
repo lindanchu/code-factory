@@ -61,10 +61,25 @@
 // takes `opts`). It runs at the auto test's screen size and with its thresholds. FACTORY_UI_DESIGN, written by fx,
 // says where all of that is; when something is missing, or a screen cannot be compared, the result says why, and a
 // person looks at the design by eye. It never throws: the script goes on.
+//
+// t.designStyle(page, parts, opts) compares the design's own style, part by part, with the app's:
+//
+//     await t.designStyle('Components.html', [         // a page of the package (may end in #... or ?...)
+//       { part: 'sidebar group label', design: '.nav-group > .label', app: '.el-menu-item-group__title',
+//         expect: { 'font-size': '11px', 'letter-spacing': '0.06em' },   // the QA's @expect lines of the part
+//         allow: { 'font-family': 'library: the menu sets its own font' } },
+//     ], { package: 'v0.2', prepare: async (designPage) => { /* bring the drawing to the state */ } });
+//
+// The page is drawn from the package's folder offline (nothing reaches the network), at the size of t.page, and the
+// computed style of the first element each selector finds (a Playwright selector) is read on both sides: the list of
+// properties fx gives (font, line-height, colours, background, borders, radii, shadow, spacing, size, transform) and
+// every property of `expect`. fx compares them: a property that differs fails the check unless `allow` gives it a
+// reason starting with library:, accessibility: or human:. It never throws: the script goes on.
 
 'use strict';
 const fs = require('fs');
 const path = require('path');
+const { pathToFileURL } = require('url');
 
 function load(name) {
   const dirs = (process.env.NODE_PATH || '').split(path.delimiter).filter(Boolean);
@@ -95,6 +110,75 @@ function designSetup() {
   if (!file) return { why: 'no design setup for this run' };
   try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch (e) {
     return { why: 'cannot read the design setup: ' + String(e && e.message || e).split('\n')[0] };
+  }
+}
+
+// The design's own page of t.designStyle, drawn offline in a context of its own, and the computed style of each part
+// read on it and on the app's page. What fx compares is in the entry; nothing here judges.
+async function designStyleOf(browser, page, setup, entry, parts, opts) {
+  const props = setup.style_props || [];
+  const drawings = setup.drawings || [];
+  if (!drawings.length) {
+    entry.noPackage = true;
+    entry.notComparable = setup.why || 'no design package in this run';
+    return;
+  }
+  const m = /^([^#?]*)(.*)$/.exec(entry.file);
+  const rel = m[1];
+  const want = opts.package ? String(opts.package) : null;
+  const pkg = drawings.filter((d) => !want || d.version === want || path.basename(d.dir) === want).find((d) => {
+    const f = path.resolve(d.dir, rel);
+    return f.startsWith(path.resolve(d.dir) + path.sep) && fs.existsSync(f) && fs.statSync(f).isFile();
+  });
+  if (!pkg) {
+    entry.missingFile = `no design package of this run${want ? ' named ' + want : ''} has the page ${rel}`;
+    return;
+  }
+  entry.package = pkg.version;
+  const vp = opts.viewport ? { width: opts.viewport[0], height: opts.viewport[1] }
+    : (page.viewportSize() || { width: 1280, height: 800 });
+  entry.viewport = vp;
+  const local = (u) => /^(file|data|blob|about):/.test(u);
+  const context = await browser.newContext({ viewport: vp, offline: true, serviceWorkers: 'block' });
+  try {
+    const blocked = new Set();
+    await context.route('**/*', (r) => {
+      if (local(r.request().url())) return r.continue();
+      blocked.add(r.request().url().slice(0, 200));
+      return r.abort();
+    });
+    const dpage = await context.newPage();
+    dpage.on('requestfailed', (r) => { if (!local(r.url())) blocked.add(r.url().slice(0, 200)); });
+    await dpage.goto(pathToFileURL(path.resolve(pkg.dir, rel)).href + m[2], { waitUntil: 'load' });
+    if (typeof opts.prepare === 'function') await opts.prepare(dpage);
+    await dpage.waitForTimeout(100);
+    for (const p of parts || []) {
+      const row = { part: String(p.part || p.name || p.design), design: String(p.design || ''),
+                    app: String(p.app || p.design || ''), expect: p.expect || {}, allow: p.allow || {} };
+      entry.parts.push(row);
+      const names = Array.from(new Set(props.concat(Object.keys(row.expect).map((k) => k.trim().toLowerCase()))));
+      try {
+        for (const [side, pg, sel] of [['design', dpage, row.design], ['app', page, row.app]]) {
+          const loc = pg.locator(sel);
+          row[side + 'Count'] = await loc.count();
+          if (!row[side + 'Count']) continue;
+          row[side + 'Style'] = await loc.first().evaluate((el, names) => {
+            // what moves is read where it ends: a transition half-way is neither side's style
+            for (const a of (el.getAnimations ? el.getAnimations() : [])) { try { a.finish(); } catch (e) { /* endless */ } }
+            const cs = getComputedStyle(el);
+            const out = {};
+            for (const n of names) out[n] = cs.getPropertyValue(n);
+            out.__root_font_size = getComputedStyle(document.documentElement).fontSize;
+            return out;
+          }, names);
+        }
+      } catch (e) {
+        row.error = String(e && e.message || e).split('\n')[0].slice(0, 300);
+      }
+    }
+    if (blocked.size) entry.blocked = Array.from(blocked).slice(0, 10);
+  } finally {
+    await context.close().catch(() => {});
   }
 }
 
@@ -434,6 +518,21 @@ async function run(fn) {
         save();
         return entry;
       },
+      async designStyle(file, parts, opts) {
+        // the real app draws what the browser run drew (both Chromium): compared there, once
+        if (isApp) return { file: String(file), skipped: 'compared in the browser run' };
+        const entry = { file: String(file), url: page.url(), parts: [] };
+        if (variant) entry.variant = variant;
+        report.design_style = report.design_style || [];
+        report.design_style.push(entry);
+        try {
+          await designStyleOf(browser, page, setup, entry, parts, opts || {});
+        } catch (e) {
+          entry.notComparable = String(e && e.message || e).split('\n')[0].slice(0, 300);
+        }
+        save();
+        return entry;
+      },
     });
 
     try {
@@ -571,6 +670,14 @@ async function runMobile(fn) {
         entry.level = null;
         entry.notComparable = String(e && e.message || e).split('\n')[0].slice(0, 300);
       }
+      save();
+      return entry;
+    },
+    async designStyle(file) {
+      // an app's screen has no CSS to read: its fonts, corners and borders are looked at on the images
+      const entry = { file: String(file), url: device.key, parts: [], noPackage: true,
+                      notComparable: 'a mobile app has no computed CSS: compare the style by eye' };
+      (report.design_style = report.design_style || []).push(entry);
       save();
       return entry;
     },

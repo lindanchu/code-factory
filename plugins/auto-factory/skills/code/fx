@@ -17253,7 +17253,10 @@ def design_setup(ctx, job):
     environment of the check script, the folder to delete afterwards, design_info)."""
     info = design_info(ctx, job)
     tmp = tempfile.mkdtemp(prefix="fx-design-")
-    setup = {"packages": [], "viewport": info["viewport"], "why": info["why"]}
+    # t.designStyle draws a package's own pages offline and needs neither the auto test repository nor a state table
+    setup = {"packages": [], "viewport": info["viewport"], "why": info["why"],
+             "drawings": [{"dir": p["dir"], "version": p["version"]} for p in info["packages"]],
+             "style_props": list(DESIGN_STYLE_PROPS)}
     tdir = test_skill_dir()
     if not setup["why"] and not tdir:
         setup["why"] = "the auto test skill is not installed next to this one"
@@ -17279,8 +17282,15 @@ def design_setup(ctx, job):
 def design_line(ctx, job):
     """The prompt line of an agent that writes or reads a UI check: what t.design measures with, or why not."""
     info = design_info(ctx, job)
+    style = ("" if not info["packages"] else
+             ". Design style: `await t.designStyle('<page>.html', [{ part: '<name>', design: '<selector in the drawing>', "
+             "app: '<selector on the page>', expect: { <the QA's @expect lines of the part> }, allow: { '<property>': "
+             "'library|accessibility|human: why' } }])` draws that page of the package offline (no network) and "
+             "compares the computed style of every mapped part with the app's: %s. `@expect` stays the QA's checklist, "
+             "but any of these properties that differs from the drawing fails the gate unless `allow` gives it a reason "
+             "of one of those three kinds; map every part the job builds or changes" % DESIGN_STYLE_WORDS)
     if info["why"]:
-        return "Design measurement: not available (%s). Compare the screens with the design by eye" % info["why"]
+        return ("Design measurement: not available (%s). Compare the screens with the design by eye" % info["why"]) + style
     th = info["thresholds"]
     return ("Design measurement: `await t.design('<state code>', { ... })` in a UI check script measures the screen as "
             "it is against that state of the design package with the auto test's comparer, at %dx%d, with the auto "
@@ -17291,11 +17301,12 @@ def design_line(ctx, job):
                 "not chosen yet in the auto test repository, so nothing is judged",
                 "; ".join("%s (%d states, state table %s)" % (p["version"], len(p["codes"]), p["index"])
                           for p in info["packages"]),
-                ", ".join(info["profile"]) or "none, so only screens that show no data can be compared"))
+                ", ".join(info["profile"]) or "none, so only screens that show no data can be compared")) + style
 
 
 def design_measured(reports):
-    """The screens these UI reports (ui-report.json) measured against the design: code -> worst level."""
+    """The screens these UI reports (ui-report.json) measured against the design, and the parts their t.designStyle
+    mapped: code or part -> worst level."""
     rank = {"OK": 0, "MINOR": 1, "BAD": 2}
     out = {}
     for p in reports:
@@ -17304,8 +17315,9 @@ def design_measured(reports):
                 rep_ = json.load(f)
         except (OSError, ValueError):
             continue
-        for d in rep_.get("design") or []:
-            lv, code = d.get("level"), str(d.get("code") or "")
+        got = [(d.get("level"), str(d.get("code") or "")) for d in rep_.get("design") or []]
+        got += [(r["level"], r["part"] or "") for r in design_style_results(rep_)]
+        for lv, code in got:
             if lv in rank and code and (code not in out or rank[lv] > rank[out[code]]):
                 out[code] = lv
     return out
@@ -17336,6 +17348,279 @@ def design_table_problems(md, measured):
         elif decided == "code":
             code = True
     return problems, code
+
+
+# The design's own style, part by part (t.designStyle in a UI check script): the package's page drawn offline, the
+# computed style of each part the script maps to the app read on both sides and compared. A package's QA writes
+# `@expect` lines for what it checks; a property left out of them is still drawn, and it is the drawing that counts.
+
+DESIGN_STYLE_PROPS = (
+    "font-family", "font-size", "font-weight", "font-style", "line-height", "letter-spacing", "text-transform",
+    "text-decoration-line", "text-align", "color", "background-color", "background-image", "opacity",
+    "border-top-width", "border-right-width", "border-bottom-width", "border-left-width",
+    "border-top-style", "border-right-style", "border-bottom-style", "border-left-style",
+    "border-top-color", "border-right-color", "border-bottom-color", "border-left-color",
+    "border-top-left-radius", "border-top-right-radius", "border-bottom-right-radius", "border-bottom-left-radius",
+    "box-shadow", "padding-top", "padding-right", "padding-bottom", "padding-left",
+    "margin-top", "margin-right", "margin-bottom", "margin-left", "row-gap", "column-gap", "width", "height",
+    "transform")
+DESIGN_STYLE_WORDS = ("font (family, size, weight, style), line-height, letter-spacing, text transform, decoration "
+                      "and alignment, colour, background, opacity, borders, radii, shadow, padding, margin, gap, "
+                      "width, height and transform")
+DESIGN_STYLE_KINDS = ("library", "accessibility", "human")  # what may exempt a property: the start of its reason
+DESIGN_STYLE_SIDES = ("top", "right", "bottom", "left")
+DESIGN_STYLE_BOX = ("padding", "margin", "inset", "border-width", "border-style", "border-color", "border-radius")
+DESIGN_STYLE_TOKEN_RE = re.compile(
+    r"(?:rgba?|hsla?|color|hwb|lab|lch|oklab|oklch)\([^()]*\)|#[0-9a-fA-F]{3,8}(?![\w-])|url\([^()]*\)"
+    r"|[-+]?(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?(?:[a-zA-Z]+|%)?|[A-Za-z_-][\w-]*|[,/()]")
+DESIGN_STYLE_NAMED = {"transparent": [0, 0, 0, 0], "white": [255, 255, 255, 1], "black": [0, 0, 0, 1]}
+
+
+def style_colour(tok):
+    """A colour as the comparer reads it: [r, g, b, a] (rgb(), rgba(), color(srgb ...), #hex, a few names), or None."""
+    t = tok.strip().lower()
+    if t in DESIGN_STYLE_NAMED:
+        return list(DESIGN_STYLE_NAMED[t])
+    if t.startswith("#"):
+        h = t[1:]
+        if len(h) in (3, 4):
+            h = "".join(c * 2 for c in h)
+        if len(h) not in (6, 8) or not re.match(r"^[0-9a-f]+$", h):
+            return None
+        return [int(h[i:i + 2], 16) for i in (0, 2, 4)] + [round(int(h[6:8], 16) / 255, 2) if len(h) == 8 else 1]
+    if not re.match(r"^(rgba?|color)\(", t):
+        return None
+    n = [float(x) for x in re.findall(r"-?\d*\.?\d+(?:e-?\d+)?", t.split("(", 1)[1])]
+    if len(n) < 3:
+        return None
+    if t.startswith("color("):  # color(srgb r g b / a), each 0..1
+        return [int(round(n[i] * 255)) for i in range(3)] + [n[3] if len(n) > 3 else 1]
+    return [int(round(n[i])) for i in range(3)] + [round(n[3], 2) if len(n) > 3 else 1]
+
+
+def style_hex(c):
+    return "#%02X%02X%02X" % tuple(c[:3]) + ("" if c[3] >= 1 else "%02X" % int(round(c[3] * 255)))
+
+
+def style_show(v):
+    """A value as a person reads it: its colours in hex."""
+    return re.sub(r"(?:rgba?|color)\([^()]*\)", lambda m: style_hex(style_colour(m.group(0)) or [0, 0, 0, 0]),
+                  str(v if v is not None else "")).strip()
+
+
+def style_expand(prop, v):
+    """A shorthand of four sides (padding: 4px 8px) as its four values, so that both ways of writing it compare."""
+    parts = v.split()
+    if prop not in DESIGN_STYLE_BOX or not 1 <= len(parts) <= 4 or "/" in v:
+        return v
+    parts = {1: parts * 4, 2: parts * 2, 3: parts + [parts[1]], 4: parts}[len(parts)]
+    return " ".join(parts)
+
+
+def style_norm(prop, v):
+    """A computed (or written) value made comparable the way the comparer reads it: the first font family, weights by
+    number, `normal` spacing as 0, an identity transform as none, start/end as left/right."""
+    v = re.sub(r"\s+", " ", str(v if v is not None else "")).strip()
+    low = v.lower()
+    if prop == "font-family":
+        return v.split(",")[0].strip().strip("\"'").lower()
+    if prop == "font-weight":
+        return {"normal": "400", "bold": "700"}.get(low, low)
+    if prop in ("letter-spacing", "word-spacing", "row-gap", "column-gap", "gap") and low in ("normal", ""):
+        return "0px" if prop != "gap" else "0px 0px"
+    if prop == "gap" and len(v.split()) == 1:
+        return v + " " + v
+    if prop == "transform" and re.match(r"^matrix\(\s*1,\s*0,\s*0,\s*1,\s*0,\s*0\s*\)$", low):
+        return "none"
+    if prop == "text-align":
+        return {"start": "left", "end": "right", "-webkit-left": "left", "-webkit-right": "right"}.get(low, low)
+    return style_expand(prop, v)
+
+
+def style_tokens(v):
+    out = []
+    for t in DESIGN_STYLE_TOKEN_RE.findall(v):
+        c = style_colour(t)
+        if c is not None:
+            out.append(("c", c))
+        elif t.lower().startswith("url("):
+            out.append(("u", os.path.basename(t[4:-1].strip().strip("\"'").split("?")[0].split("#")[0].rstrip("/"))))
+        else:
+            m = re.match(r"^([-+]?(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?)([a-zA-Z]+|%)?$", t)
+            out.append(("n", float(m.group(1)), (m.group(2) or "").lower()) if m else ("w", t.lower()))
+    return out
+
+
+def style_px(tok, prop, scale):
+    """A number token in px where it can be: em and rem by the font sizes of its side, a bare line-height times the
+    font size."""
+    _, n, unit = tok
+    if unit == "em" and prop != "font-size":
+        return n * scale.get("em", 16), "px"
+    if unit == "rem" or (unit == "em" and prop == "font-size"):
+        return n * scale.get("rem", 16), "px"
+    if unit == "" and prop == "line-height":
+        return n * scale.get("em", 16), "px"
+    return n, unit
+
+
+def style_same(prop, a, b, scale_a=None, scale_b=None):
+    """Whether two values of a property look the same: colours within the comparer's 2 of r+g+b (both transparent
+    is the same), lengths within half a pixel (a pixel for width and height), any 0 the same whatever its unit."""
+    a, b = style_norm(prop, a), style_norm(prop, b)
+    if a.lower() == b.lower():
+        return True
+    ta, tb = style_tokens(a), style_tokens(b)
+    if len(ta) != len(tb) or not ta:
+        return False
+    tol = 1.0 if prop in ("width", "height") else 0.5
+    for x, y in zip(ta, tb):
+        if x[0] != y[0]:
+            return False
+        if x[0] == "c":
+            if x[1][3] <= 0.02 and y[1][3] <= 0.02:
+                continue
+            if sum(abs(x[1][i] - y[1][i]) for i in range(3)) > 2 or abs(x[1][3] - y[1][3]) > 0.02:
+                return False
+        elif x[0] == "n":
+            (nx, ux), (ny, uy) = style_px(x, prop, scale_a or {}), style_px(y, prop, scale_b or {})
+            if nx == 0 and ny == 0:
+                continue
+            if ux != uy or abs(nx - ny) > (tol if ux == "px" else 0.01):
+                return False
+        elif x[1] != y[1]:
+            return False
+    return True
+
+
+def style_side(style):
+    """One side's computed style with the colour and style of a border it does not draw left out: a border of width 0
+    or style none is no border, whatever colour it keeps."""
+    if not isinstance(style, dict):
+        return None
+    s = {k: str(v) for k, v in style.items() if not str(k).startswith("__")}
+    for side in DESIGN_STYLE_SIDES:
+        w, st = "border-%s-width" % side, "border-%s-style" % side
+        if w in s or st in s:
+            tw = style_tokens(s.get(w, ""))
+            none = s.get(st, "").strip().lower() in ("none", "hidden") or (tw and tw[0][0] == "n" and tw[0][1] == 0)
+            if none:
+                s[w], s[st] = "0px", "none"
+                s.pop("border-%s-color" % side, None)
+    return s
+
+
+def style_scale(style):
+    """The font sizes em and rem resolve against on one side."""
+    sc = {}
+    for key, name in (("em", "font-size"), ("rem", "__root_font_size")):
+        t = style_tokens(str((style or {}).get(name) or ""))
+        if t and t[0][0] == "n" and t[0][2] == "px":
+            sc[key] = t[0][1]
+    return sc
+
+
+def style_exemption(allow, prop):
+    """(the reason that exempts `prop`, or None; a reason given for it that cannot exempt it, or None). A key exempts its
+    property and every longhand of it (`border` covers border-top-color)."""
+    for key, why in sorted((allow or {}).items(), key=lambda kv: -len(str(kv[0]))):
+        key = str(key).strip().lower()
+        if key != prop and not prop.startswith(key + "-"):
+            continue
+        why = re.sub(r"\s+", " ", str(why or "")).strip()
+        kind, _, rest = why.partition(":")
+        if kind.strip().lower() in DESIGN_STYLE_KINDS and rest.strip():
+            return why[:300], None
+        return None, why[:300] or "(empty)"
+    return None, None
+
+
+def design_style_results(rep_):
+    """Every part a UI report's t.designStyle mapped, judged: its level (BAD: a property differs from the drawing
+    with no reason that exempts it, or the part could not be compared through the check's fault; MINOR: only exempted
+    differences, or the drawing and its @expect disagree and the app follows @expect; OK), the blocking problems and
+    the notes, and a row for every property that differs anywhere."""
+    out = []
+    for e in rep_.get("design_style") or []:
+        if not isinstance(e, dict) or e.get("skipped"):
+            continue
+        file_, way = str(e.get("file") or ""), ("[%s] " % e["variant"]) if e.get("variant") else ""
+        if e.get("noPackage"):  # this run has nothing to draw (no package, a mobile app): not the code's
+            out.append({"part": None, "file": file_, "level": None, "rows": [], "problems": [],
+                        "notes": ["%sdesign style of %s not compared: %s" % (way, file_, e.get("notComparable"))]})
+            continue
+        if e.get("notComparable") or e.get("missingFile"):
+            why = e.get("missingFile") or e.get("notComparable")
+            names = [str(p.get("part") or p.get("design")) for p in e.get("parts") or [] if isinstance(p, dict)]
+            out.append({"part": ", ".join(names) or file_, "file": file_, "level": "BAD", "rows": [], "notes": [],
+                        "problems": ["%sdesign style of %s could not be compared: %s" % (way, file_, str(why)[:300])]})
+            continue
+        for p in e.get("parts") or []:
+            if not isinstance(p, dict):
+                continue
+            name = re.sub(r"\s+", " ", str(p.get("part") or p.get("design") or "?")).strip()[:120]
+            res = {"part": name, "file": file_, "package": e.get("package"), "variant": e.get("variant"),
+                   "level": "OK", "rows": [], "problems": [], "notes": []}
+            out.append(res)
+            where = "%sdesign style %s (%s)" % (way, name, file_)
+            if p.get("error"):
+                res["problems"].append("%s could not be read: %s" % (where, str(p["error"])[:300]))
+            for side, key in (("drawing", "design"), ("app", "app")):
+                sel, count = p.get(key), int(p.get(key + "Count") or 0)
+                if not p.get("error") and not isinstance(p.get(key + "Style"), dict):
+                    res["problems"].append("%s: nothing in the %s matches `%s`: map the part to an element that is "
+                                           "there" % (where, side, sel))
+                elif count > 1:
+                    res["notes"].append("%s: `%s` matches %d elements in the %s; the first was compared" % (
+                        where, sel, count, side))
+            if res["problems"]:
+                res["level"] = "BAD"
+                continue
+            d, a = style_side(p["designStyle"]), style_side(p["appStyle"])
+            sd, sa = style_scale(p["designStyle"]), style_scale(p["appStyle"])
+            expect = {str(k).strip().lower(): str(v) for k, v in (p.get("expect") or {}).items()}
+            allow = p.get("allow") or {}
+            props = list(DESIGN_STYLE_PROPS) + [k for k in expect if k not in DESIGN_STYLE_PROPS]
+            for prop in props:
+                dv, av, ev = d.get(prop), a.get(prop), expect.get(prop)
+                if dv is None or av is None:
+                    continue
+                same = style_same(prop, dv, av, sd, sa)
+                app_expect = None if ev is None else style_same(prop, ev, av, sa, sa)
+                draw_expect = None if ev is None else style_same(prop, ev, dv, sd, sd)
+                if same and app_expect is not False:
+                    continue
+                row = {"prop": prop, "design": style_show(dv), "app": style_show(av),
+                       "expect": None if ev is None else style_show(ev)}
+                res["rows"].append(row)
+                if not same and app_expect and draw_expect is False:
+                    # the package disagrees with itself; the app follows its QA: for the reviewer and the design side
+                    row["result"] = "the drawing differs from its @expect; the app follows @expect"
+                    res["notes"].append("%s: %s drawn %s, but its @expect says %s (the app has %s): for the design "
+                                        "side" % (where, prop, row["design"], row["expect"], row["app"]))
+                    res["level"] = "MINOR" if res["level"] == "OK" else res["level"]
+                    continue
+                why, bad_why = style_exemption(allow, prop)
+                if why:
+                    row["result"] = "exempt (%s)" % why
+                    res["notes"].append("%s: %s differs from the drawing (design %s, app %s), exempt: %s" % (
+                        where, prop, row["design"], row["app"], why))
+                    res["level"] = "MINOR" if res["level"] == "OK" else res["level"]
+                    continue
+                row["result"] = "differs"
+                said = ("design %s, app %s" % (row["design"], row["app"])) if not same else \
+                    ("app %s, @expect %s" % (row["app"], row["expect"]))
+                res["problems"].append("%s: %s differs (%s)%s%s" % (
+                    where, prop, said, ", an @expect line" if ev is not None else ", not in @expect but drawn so",
+                    ("; its reason in allow does not exempt it (it starts with one of %s: and says why): %s" % (
+                        ", ".join(DESIGN_STYLE_KINDS), bad_why)) if bad_why else ""))
+                res["level"] = "BAD"
+            for key in allow:
+                k = str(key).strip().lower()
+                if not any(r["prop"] == k or r["prop"].startswith(k + "-") for r in res["rows"]):
+                    res["notes"].append("%s: allow gives %s a reason, but it does not differ from the drawing" % (
+                        where, k))
+    return out
 
 
 def job_design_unpack(ctx, job):
@@ -17773,6 +18058,8 @@ def mobile_merge(merged, r, dev, dinfo):
         merged["a11y"].append(dict(v, page="[%s] %s" % (tag, v.get("page"))))
     for d in r.get("design") or []:
         merged["design"].append(dict(d, device=tag, name="%s · %s" % (d.get("name") or d.get("code"), tag)))
+    for d in r.get("design_style") or []:
+        merged.setdefault("design_style", []).append(dict(d, variant=tag))
     merged["design_info"] = {"why": dinfo.get("why"), "viewport": None, "thresholds": dinfo.get("thresholds"),
                              "packages": ["%s (%d states)" % (p_["version"], len(p_["codes"])) for p_ in dinfo.get("packages") or []]}
 
@@ -18231,6 +18518,11 @@ def ui_judge(ctx, rep_):
         elif not d.get("level"):
             notes.append("design %s not compared: %s" % (d.get("code"), str(d.get("notComparable") or "")[:200]))
     rep_["design_bad"] = [d.get("code") for d in rep_.get("design") or [] if d.get("level") == "BAD"]
+    # The drawing's own style of each part the script mapped: a property that differs with no reason that exempts it
+    # is the code's (the builder chose the element and the values), so it fails the check.
+    for r in design_style_results(rep_):
+        blocking += r["problems"]
+        notes += r["notes"]
     rep_["blocking"], rep_["notes"] = blocking, notes
     return rep_
 
@@ -18296,8 +18588,8 @@ def desktop_markdown(rep_):
 
 def design_markdown(rep_):
     design, di = rep_.get("design") or [], rep_.get("design_info") or {}
-    if not design and not di.get("why"):
-        return []
+    if not design and (not di.get("why") or rep_.get("design_style")):
+        return design_style_markdown(rep_)
     cell = lambda v: str(v if v is not None else "").replace("|", "\\|").replace("\n", " ")[:200]
     md = ["", "## Design", "",
           "Each screen below was measured against the design package with the auto test's comparer: element by "
@@ -18323,6 +18615,30 @@ def design_markdown(rep_):
             md += ["", "Images: " + " · ".join("%s %s" % kv for kv in imgs)]
         if d.get("left_out"):
             md += ["", "Not counted: " + "; ".join(cell(x) for x in d["left_out"][:10])]
+    return md + design_style_markdown(rep_)
+
+
+def design_style_markdown(rep_):
+    """ui.md's part on the drawing's own style: each mapped part, its level and every property that differs."""
+    results = [r for r in design_style_results(rep_) if r["part"]]
+    if not results:
+        return []
+    cell = lambda v: str(v if v is not None else "").replace("|", "\\|").replace("\n", " ")[:200]
+    md = ["", "## Design style", "",
+          "Each part below was mapped by the check script to an element of the package's own page, drawn offline, and "
+          "the computed style of both compared (%s). A property that differs fails the check unless the script gives "
+          "it a reason that starts with %s: (an exempt row); the `@expect` column is the QA's value, when the script "
+          "gave it. The UI reviewer decides every part in the `## Design` table of its review." % (
+              DESIGN_STYLE_WORDS, ":, ".join(DESIGN_STYLE_KINDS))]
+    for r in results:
+        md += ["", "### %s (%s%s): %s" % (r["part"], r["file"], (", %s" % r["variant"]) if r.get("variant") else "",
+                                         r["level"])]
+        if r["rows"]:
+            md += ["", "| Property | Design | App | @expect | Result |", "|---|---|---|---|---|"]
+            md += ["| %s | %s | %s | %s | %s |" % (cell(x["prop"]), cell(x["design"]), cell(x["app"]),
+                                                    cell(x["expect"]), cell(x.get("result"))) for x in r["rows"][:60]]
+        if r["problems"] and not r["rows"]:
+            md += [""] + ["- " + cell(x) for x in r["problems"][:10]]
     return md
 
 
@@ -18380,7 +18696,12 @@ def design_summary(rep_):
              "bad": ["%s: design %s, web %s" % (x.get("element"), x.get("design"), x.get("actual"))
                      for x in d.get("diffs") or [] if x.get("level") == "BAD"][:10],
              "images": {k: d[k] for k in ("web", "design", "marked") if d.get(k)}}
-            for d in rep_.get("design") or []]
+            for d in rep_.get("design") or []] + [
+        {"part": r["part"], "file": r["file"], "level": r["level"],
+         "differs": ["%s: design %s, app %s%s" % (x["prop"], x["design"], x["app"],
+                                                   " (%s)" % x["result"] if x.get("result") != "differs" else "")
+                     for x in r["rows"]][:10]}
+        for r in design_style_results(rep_) if r["part"]]
 
 
 def run_seed(ctx, job, seed, out_dir):

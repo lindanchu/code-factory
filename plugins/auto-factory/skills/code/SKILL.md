@@ -1309,6 +1309,24 @@ first and then decides every measured screen in its `## Design` table: `code` (a
 not be measured says why, and the reviewer compares it by eye. When `ui.md` says why nothing could be measured (no
 package, no auto test repository, no thresholds chosen yet), tell the user in one line.
 
+**The drawing's own style, part by part.** A package's QA writes `@expect` lines for the properties it checks, but the
+drawing is what counts: a property left out of them (a label's weight) is still drawn. So the spec also maps every
+part the job builds or changes to its element on a page of the package (`style:` in the UI check plan), and the
+builder's `ui/check.js` calls `t.designStyle('<page>.html', [{ part, design, app, expect, allow }])` for it. The page
+is drawn from the package's folder offline (nothing reaches the network; it needs neither the auto test repository
+nor a state table), and the computed style of the mapped element is read on both sides: font (family, size, weight,
+style), line-height, letter-spacing, text transform, decoration and alignment, colour, background, opacity, borders,
+radii, shadow, padding, margin, gap, width, height and transform, plus every property of `expect` (the part's
+`@expect` lines). fx compares them the way the comparer reads values (colours within 2 of r+g+b, lengths within half
+a pixel, a pixel for sizes, em and rem in px, the first font family). Unlike `t.design`, **a property that differs
+from the drawing fails the gate**, whether `@expect` names it or not, unless the script's `allow` gives it a reason
+that starts with `library:` (the component library draws it so), `accessibility:` or `human:` (a person decided,
+with where). A drawing that disagrees with its own `@expect` while the app follows `@expect` is a note for the
+design side. A mapped element that is not there on either side, or a page the package does not have, fails too.
+`ui.md` lists every part under `## Design style`, and the UI reviewer decides each one in the same `## Design`
+table (a row per mapped part, `ok` only when every exemption holds up); `fx verdicts` refuses a review that leaves
+one out. A mobile app has no computed CSS: there the style is compared by eye.
+
 **The Spec's own coverage.** A package made with design-qa 2.25 or later answers the edge questions of each screen
 (Câu hỏi biên), lists the states each screen must have (Ma trận trạng thái) and what each button leads to (Luồng).
 The spec writer turns the rows of the screens the issue touches into criteria and cases. A row the design has not
@@ -1350,8 +1368,8 @@ ask`: it goes into the design first).
    Exit code 6 with `retry_agent: security`: `review-security.md` says CHANGES
    but lists no numbered `N. [blocking]` finding, so nothing could verify it.
    Respawn the security reviewer once, then run `fx verdicts` again. Exit code 6
-   with `retry_agent: ui`: `review-ui.md` leaves a measured screen out of its
-   `## Design` table, calls a heavy difference `ok`, or says `code` without
+   with `retry_agent: ui`: `review-ui.md` leaves a measured screen or a mapped
+   part out of its `## Design` table, calls a heavy difference `ok`, or says `code` without
    CHANGES (**The design, measured**). Respawn the UI reviewer once with fx's
    error, then run `fx verdicts` again. Exit code 6 with `retry_agent: ux`:
    `review-ux.md` has no `## Text` table (every text the change shows, against
