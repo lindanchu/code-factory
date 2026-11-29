@@ -1299,6 +1299,18 @@ stay `opus` there. To have them on Sonnet too, set both to `"sonnet"`, commit an
 - The VM's memory: one box per job at once (and per candidate or package). Its 6 GB held three small web
   jobs at once with room to spare (above); since 3.13 you choose it, from what fx measured (below).
 
+### Upgrading to 3.19.0: a route file change calls only the routes it changes
+
+- A gate no longer calls the whole permission table because a job changed a route file (#52). When route files of the
+  app or of its modules are the only shared files a job changes, the gate takes the table's `routes` list with those
+  files as the job has them and as the merge-base has them (swapped in for the few seconds the command runs, restored
+  byte for byte; a marker in the clone's git folder puts them back if a run was killed). It then calls only the rows of
+  the routes that are new, removed, or whose middleware, action or name changed, plus what the usual walk of the other
+  changed code selects, and ZAP's API scan follows those routes. The `routes` command must print JSON with each route's
+  `middleware` (Laravel's `route:list --json` does). Without it, with cached routes, with a shared layer or
+  `permissions.full_paths` matched, with more than 30% of routes differing, or when the list is the same either way
+  (a change inside a closure, a comment), the gate calls the whole table as before.
+
 ### Upgrading to 3.18.3: fx ui --seed starts the apps first
 
 - `fx ui <job> --seed` ran `ui/seed.sh` before the check started the apps, so a seed that talks to the backend found
