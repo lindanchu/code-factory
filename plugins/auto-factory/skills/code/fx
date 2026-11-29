@@ -3744,7 +3744,9 @@ def cmd_ctx(ctx, a):
                      "the gate already ran seed.sh, so do not pass --seed")
         lines.append("UI checks: Playwright helper %s; UI folder %s (check.js, seed.sh); run a check with "
                      "`%s ui %s%s%s` (add `--script <file> --out <dir>` for your own script; %s); viewports %s; "
-                     "accessibility violations that block: %s" % (
+                     "accessibility violations that block: %s. One run of the job at a time drives its app: a run "
+                     "waits while another holds the job's browser turn and says whose it is; exit code 75 with "
+                     "`next: wait` means run the same command again" % (
                          os.path.join(SKILL_DIR, "factory-ui.js"), ui_dir, FX_CMD, job["id"], cand_arg,
                          " --seed" if agent == "builder" else "", seed_note,
                          uctx.c("ui_checks.viewports", [[1280, 800], [390, 844]]),
@@ -17254,13 +17256,105 @@ def job_design_unpack(ctx, job):
 # --------------------------------------------------------------------------
 # UI checks with Playwright
 
-def ui_run(ctx, job, script, out_dir, real_app=True):
+_BROWSER_TURN = {}  # the browser turns this fx already holds: the gate's second run of a check does not wait for itself
+BROWSER_TURN_SAY_SEC = 60  # how often a run that waits for its turn says again whom it waits for
+
+
+def browser_turn_key(ctx, job, app):
+    """One turn per job and app: the same job id in another factory, or a candidate (its own app), is another app."""
+    factory = getattr(ctx, "factory", None)
+    return "%s\n%s\n%s" % (os.path.realpath(factory) if factory else "", job.get("id") or job.get("worktree"),
+                           app or "app")
+
+
+def browser_turn_file(key):
+    """With the machine's other lock files (lock_file_for), never in the job's folder."""
+    folder = os.path.join(ledger_dir(), "locks")
+    os.makedirs(folder, exist_ok=True)
+    return os.path.join(folder, "%s.browser.lock" % hashlib.sha256(key.encode("utf-8", "surrogateescape")).hexdigest()[:24])
+
+
+def browser_turn_holder(who):
+    """Who holds a browser turn, in words: what it runs, for which folder, since when and in which session."""
+    if not isinstance(who, dict) or not who.get("what"):
+        return "another run of the same job"
+    where = session_word(who)
+    return "%s (pid %s, since %s%s)" % (who["what"], who.get("pid") or "?", who.get("since") or "?",
+                                        ", in %s" % where if where else "")
+
+
+@contextlib.contextmanager
+def browser_turn(ctx, job, app, what, wait=None):
+    """The job's turn to drive a browser against its app (issue #41). Two runs of one job (the UI and the UX reviewer,
+    a runner and a reviewer) sign in with the same test accounts, and an app that keeps one session per account ends
+    the older one: each run then fails with 401s and login pages that are not the code's. So one run at a time signs in
+    to a job's app; the other waits, saying whom it waits for. wait: seconds before it answers `next: wait` (exit 75,
+    run the same command again); None waits as long as it takes (the gate, which cannot stop half way). Released when
+    this fx ends, however it ends."""
+    key = browser_turn_key(ctx, job, app)
+    if _BROWSER_TURN.get(key):
+        _BROWSER_TURN[key] += 1
+        try:
+            yield
+        finally:
+            _BROWSER_TURN[key] -= 1
+        return
+    with open(browser_turn_file(key), "a+") as f:
+        t0 = time.time()
+        said, holder = None, None
+        while not flock_wait(f, "exclusive", 0):
+            f.seek(0)
+            try:
+                holder = json.loads(f.read() or "{}")
+            except ValueError:
+                holder = {}
+            waited = time.time() - t0
+            if wait is not None and waited >= wait:
+                raise FxError("%s cannot drive the browser against its app %s yet: %s is signed in to it now, and two runs "
+                              "of one job would end each other's session. Nothing failed: run the same command again"
+                              % (job.get("id"), app or "app", browser_turn_holder(holder)), code=EXIT_WAIT,
+                              extra={"next": "wait", "waited_sec": round(waited),
+                                     "browser_turn": {k: holder.get(k) for k in ("what", "since", "pid")}
+                                     if isinstance(holder, dict) else None})
+            if said is None or time.time() - said >= BROWSER_TURN_SAY_SEC:
+                hint("%s waits for its turn to drive the browser against its app %s (%d s so far): %s is running a "
+                     "browser check on it, and two runs would end each other's session"
+                     % (job.get("id"), app or "app", waited, browser_turn_holder(holder)))
+                said = time.time()
+            time.sleep(0.5)
+        f.seek(0)
+        f.truncate()
+        f.write(json.dumps({"what": what, "job": job.get("id"), "app": app, "since": now(), "pid": os.getpid(),
+                            "session": (session_me() or {}).get("session")}))
+        f.flush()
+        _BROWSER_TURN[key] = 1
+        try:
+            yield
+        finally:
+            _BROWSER_TURN.pop(key, None)
+
+
+def ui_run(ctx, job, script, out_dir, real_app=True, turn_wait=None):
     """Run a Playwright check script against the job's running apps: BASE_URL is the app of ui_repo, and the script runs
     in that repository's clone with every app's URL (FACTORY_URL_<NAME>). Returns the parsed report. A repository that
     is a mobile app runs the same script on its virtual phones instead (ui_run_mobile): only the way of running differs.
     A desktop app runs it as its website and its window in the browser, then (real_app, when desktop.build.windows is
-    set) on the real app built for Windows (desktop_app_run)."""
+    set) on the real app built for Windows (desktop_app_run). One run of a job at a time drives its app (browser_turn;
+    turn_wait: how long to wait for the turn, None as long as it takes)."""
     name = ui_repo(ctx, job) if is_whole_job(job) else job.get("repo")
+    what = "fx ui %s (%s, report in %s)" % (job.get("id"), os.path.basename(script), out_dir)
+    with browser_turn(ctx, job, name, what, wait=turn_wait):
+        return ui_run_in_turn(ctx, job, script, out_dir, real_app, name)
+
+
+def agent_turn_wait():
+    """How long an agent's `fx ui` waits for the job's browser turn before it answers `next: wait`: --max-wait, else
+    as long as `fx run` waits (an agent's command has minutes)."""
+    w = max_wait_asked()
+    return w if w is not None else ledger_settings()["agent_wait_sec"]
+
+
+def ui_run_in_turn(ctx, job, script, out_dir, real_app, name):
     rctx, v = one_app(ctx, job, name)
     if mobile_conf(rctx):
         return ui_run_mobile(rctx, v, script, out_dir, mobile_conf(rctx))
@@ -17950,6 +18044,10 @@ def desktop_app_run(ctx, job, script, out_dir, conf, env, report_path):
         return {"skipped": "the real app could not be run here: %s" % e}
 
 
+INJECTED_WORDS = {"route": "answered by the check's own route handler", "offline": "the check had set the page offline",
+                  "expected": "expected by the check: t.expectFailure"}
+
+
 def ui_judge(ctx, rep_):
     block_a11y = set(ctx.c("ui_checks.a11y_block", ["critical", "serious"]) or [])
     if rep_.get("browser_missing"):
@@ -17968,8 +18066,10 @@ def ui_judge(ctx, rep_):
     if ctx.c("ui_checks.block_on_console_errors", True):
         for c in rep_.get("console", [])[:10]:
             blocking.append("%sbrowser console error on %s: %s" % (way(c), c.get("url"), c.get("text", "")[:200]))
+    # A request the check answered itself (its route handler fulfilled or aborted it, the context was offline by the
+    # check's own setOffline, or t.expectFailure named it) shows a state the check brought about: a note (issue #42).
     for r in rep_.get("requests", []):
-        if r.get("blocking") or r.get("failure"):
+        if (r.get("blocking") or r.get("failure")) and not r.get("injected"):
             blocking.append("%srequest %s %s -> %s" % (way(r), r.get("method"), r.get("url"), r.get("status") or r.get("failure")))
     ipc, desk = rep_.get("ipc") or {}, rep_.get("desktop") or {}
     real = desk.get("real") or {}
@@ -17993,7 +18093,10 @@ def ui_judge(ctx, rep_):
     notes = ["accessibility (%s) %s on %s" % (v.get("impact"), v.get("id"), v.get("page"))
              for v in rep_.get("a11y", []) if v.get("impact") not in block_a11y]
     notes += ["%srequest %s %s -> %s" % (way(r), r.get("method"), r.get("url"), r.get("status"))
-              for r in rep_.get("requests", []) if not r.get("blocking") and not r.get("failure")]
+              for r in rep_.get("requests", []) if not r.get("blocking") and not r.get("failure") and not r.get("injected")]
+    notes += ["%srequest %s %s -> %s (%s)" % (way(r), r.get("method"), r.get("url"), r.get("status") or r.get("failure"),
+                                              INJECTED_WORDS.get(r.get("injected"), "answered by the check itself"))
+              for r in rep_.get("requests", []) if r.get("injected")]
     notes += ["desktop: %s" % n for n in desk.get("notes") or []]
     if real.get("skipped"):
         notes.append("desktop: the real app was not run: %s" % real["skipped"][:300])
@@ -18136,7 +18239,7 @@ def cmd_ui(ctx, a):
                  "blocking": ["ui seed.sh failed, see %s" % os.path.join(out_dir, "seed.log")], "notes": [],
                  "shots": [], "report": None})
             return
-    rep_ = ui_run(ctx, job, script, out_dir, real_app=bool(getattr(a, "app", False)))
+    rep_ = ui_run(ctx, job, script, out_dir, real_app=bool(getattr(a, "app", False)), turn_wait=agent_turn_wait())
     several = len(job_order(job)) > 1
     name = ui_repo(ctx, job)
     write_atomic(os.path.join(out_dir, "ui.md"), ui_markdown(rep_, name if several else None))
@@ -27429,7 +27532,8 @@ def review_ui(ctx, a):
     shutil.copyfile(a.script, kept)
     bctx = review_box_ctx(ctx, review_repo(ctx, job))
     # the design package the user chose for this review is what t.design measures against
-    rep_ = ui_run(bctx, dict(review_box(ctx, job), design=job.get("design"), phones=job.get("phones")), kept, where)
+    rep_ = ui_run(bctx, dict(review_box(ctx, job), design=job.get("design"), phones=job.get("phones")), kept, where,
+                  turn_wait=agent_turn_wait())
     write_atomic(os.path.join(where, "ui.md"), ui_markdown(rep_))
     review_host_builds(ctx, job, bctx)
     shots = [sh["file"] for sh in rep_.get("shots", [])]
