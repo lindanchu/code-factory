@@ -30004,6 +30004,22 @@ def app_ports(ctx):
     return max(1, len(ctx.repos))
 
 
+def app_up_recording_exit(cmd, exit_file):
+    """app.up, in a subshell so its own exit or exec cannot skip the rest, then its exit code written to exit_file:
+    an app.up that ends only after fx stopped watching it is still known to have started the app (app_detached)."""
+    return '(\n%s\n)\n__fx_rc=$?\nprintf %%s "$__fx_rc" > %s 2>/dev/null\nexit "$__fx_rc"' % (cmd, shlex.quote(exit_file))
+
+
+def app_detached(st):
+    """fx started this app and app.up ended well: recorded when fx saw it end, or written by app.up's wrapper when it
+    ended later (the wrapper writes it as app.up's last step, so it also holds for a process not reaped yet). A state
+    file whose process is gone with no such record is not fx's app."""
+    if st.get("detached"):
+        return True
+    f = st.get("exit_file")
+    return bool(f and (read(f, "") or "").strip() == "0")
+
+
 def app_start_one(ctx, job):
     """Start one repository's app on its port, in its clone, or reuse it when fx started it and it answers."""
     up = ctx.c("app.up")
@@ -30017,7 +30033,7 @@ def app_start_one(ctx, job):
         st = json.loads(read(app_state_path(ctx, job), "{}") or "{}")
     except ValueError:
         st = {}
-    if (st.get("detached") or (st.get("pid") and pid_alive(st["pid"]))) and http_up(url):
+    if (app_detached(st) or (st.get("pid") and pid_alive(st["pid"]))) and http_up(url):
         return {"url": app_url(ctx, job, "/"), "health": url, "reused": True, "log": st.get("log"),
                 "started": st.get("started"),
                 "note": "it was already running (started %s), so nothing new was started: fx app restart starts it "
@@ -30043,9 +30059,17 @@ def app_start_one(ctx, job):
         if "box" not in job or job.get("box_job"):
             job_box_push(ctx, job, box)
         return box_app_start(ctx, dict(job, box=box), app_fill(up, job, db), env, log, url, db)
-    p = subprocess.Popen(login_shell(ctx, app_fill(up, job, db), env), cwd=job["worktree"], env=env,
+    exit_file = os.path.join(app_home(ctx, job), app_file(job, "app.exit"))
+    try:
+        os.remove(exit_file)
+    except OSError:
+        pass
+    p = subprocess.Popen(login_shell(ctx, app_up_recording_exit(app_fill(up, job, db), exit_file), env),
+                         cwd=job["worktree"], env=env,
                          stdout=fh, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True)
-    write_atomic(app_state_path(ctx, job), json.dumps({"pid": p.pid, "started": now(), "log": log, "db": db}))
+    started = now()
+    write_atomic(app_state_path(ctx, job), json.dumps({"pid": p.pid, "started": started, "log": log, "db": db,
+                                                       "exit_file": exit_file}))
     limit = int(ctx.c("app.start_timeout_sec", 180))
     t0, last = time.time(), "nothing yet"
     while time.time() - t0 < limit:
@@ -30053,8 +30077,15 @@ def app_start_one(ctx, job):
         if not up_:
             last = http_probe(url)[1]  # what answered instead, for the error
         if up_:
-            if p.poll() == 0:  # app.up may exit after starting containers: the app is still the one fx started
-                write_atomic(app_state_path(ctx, job), json.dumps({"pid": p.pid, "detached": True, "started": now(), "log": log, "db": db}))
+            # app.up may start containers, wait for them itself and exit a moment after the app answers: give it a
+            # little time, and its exit file still tells later (app_detached) when it ends after that
+            try:
+                p.wait(timeout=int(ctx.c("app.detach_wait_sec", 3)))
+            except subprocess.TimeoutExpired:
+                pass
+            if p.poll() == 0:  # app.up exited after starting containers: the app is still the one fx started
+                write_atomic(app_state_path(ctx, job), json.dumps({"pid": p.pid, "detached": True, "started": started,
+                                                                   "log": log, "db": db, "exit_file": exit_file}))
             return {"url": app_url(ctx, job, "/"), "health": url, "reused": False, "log": log, "db": db}
         rc = p.poll()
         if rc not in (None, 0):
@@ -30122,7 +30153,7 @@ def app_status(ctx, job):
         healthy = http_up(app_url(rctx, v))
         # started by fx and still there: its process, or (app.up that started containers and ended, or an app in the
         # job's box) the app answering since fx started it
-        running = bool(st.get("pid") and pid_alive(st["pid"])) or bool((st.get("detached") or st.get("box")) and healthy)
+        running = bool(st.get("pid") and pid_alive(st["pid"])) or bool((app_detached(st) or st.get("box")) and healthy)
         rows[v.get("repo")] = {"running": running, "url": app_url(rctx, v, "/"), "healthy": healthy,
                                "started": st.get("started"), "in_box": st.get("box")}
     return rows

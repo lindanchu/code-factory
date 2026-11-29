@@ -1289,6 +1289,15 @@ stay `opus` there. To have them on Sonnet too, set both to `"sonnet"`, commit an
 - The VM's memory: one box per job at once (and per candidate or package). Its 6 GB held three small web
   jobs at once with room to spare (above); since 3.13 you choose it, from what fx measured (below).
 
+### Upgrading to 3.18.2: an app.up that exits a moment after the app answers
+
+- fx marked an app as its own only when `app.up` had already exited at the instant the health URL first answered. An
+  `app.up` that starts containers, waits for them itself and exits a moment later left only a pid that soon died, so
+  `fx app status` said not running and the next start (often the gate's next step) stopped with "port N already
+  answers, and fx did not start that" (#49, #50). fx now runs `app.up` in a wrapper that writes its exit code next to
+  the app's state, waits a few seconds (`app.detach_wait_sec`, default 3) after the app answers, and counts an app
+  whose `app.up` ended with 0, then or later, as the one it started. Nothing to change in the factory.
+
 ### Upgrading to 3.18.1: a rework over a clone folder that kept leftovers
 
 - When a job's clone was removed, files a container had written as another user (root-owned build output, dependency
