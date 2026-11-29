@@ -280,9 +280,18 @@ where the spec asks for them.
    only in the project's containers, run them with `fx checks <job> --only
    <stage> -- <the runner's arguments>` (the `Checks` line of your prompt;
    `testing.md` names the stages): never write your own `docker compose` or
-   database setup around `fx run`. The whole checks script takes as long as the whole suite
+   database setup around `fx run`. When the runner itself is only in the
+   checks script's container and the script has a `run` stage, run the
+   runner's command there: `fx checks <job> --only run -- <command>` (`fx run`
+   says so when it finds the program missing). The whole checks script takes as long as the whole suite
    (on some projects half an hour or more): never run it to learn whether one
    fix worked.
+   - If neither path can run one test (the program is not where `fx run` runs
+     it and the checks script has no stages: `fx run` and `fx checks --only` both say
+     so), say so in the report, run the whole `fx checks` sparingly with your
+     fixes batched per run (read every failure of a run before the next), and
+     report test-first as not observed. A package of a split build cannot run
+     the whole script: say so, and leave the run to the integrator.
    - When a test fails, run that test (or its file) alone, with the test
      runner's filter, until it passes. Do not run the whole script again for
      it.

@@ -452,6 +452,34 @@ if only feature-tests; then
 fi
 ```
 
+A script that runs everything in one container call (`docker run <image> sh
+-c "install && lint && test"`, a frontend whose package manager and runtime
+version exist only in the checks image) needs its stages too, or a builder
+cannot run one test at all: the job's box (or this machine) does not have the
+toolchain, `fx run --job <job> -- pnpm ...` answers "not found", and starting
+the project's container by hand is refused. Put the stage markers and the
+`only` tests inside the container's command (or give the container one entry
+script per stage), and pass `FACTORY_ONLY_STAGE` and `FACTORY_TEST_ARGS` into
+it (`-e FACTORY_ONLY_STAGE -e FACTORY_TEST_ARGS`). Such a script also gets a
+`run` stage, which runs the arguments as a command in that container after
+its setup (installed dependencies), so a builder can run the runner's own
+commands there: `fx checks <job> --only run -- pnpm exec vitest run <file>`.
+It runs only when asked by name, never in a whole run:
+
+```bash
+if [[ ",${FACTORY_ONLY_STAGE:-}," == *",run,"* ]]; then
+  echo "::fx-stage run $(date +%s)"
+  "${TEST_ARGS[@]}"   # inside the checks container, after the install
+fi
+```
+
+The `run` stage runs where the checks script runs (the job's box, or this
+machine when jobs run here), with the same rules (no credentials of fx, and
+in a box no registries), as everything else the script starts: it lets a
+builder reach nothing an `fx run` command could not. When `fx run` finds the
+program missing, it answers at once with this repository's way (the `run`
+stage, the stages, or that the script has none).
+
 Name the stages and an example of each stage's arguments (a file, a filter) in
 the repository's `testing.md`: the builder reads them there. `fx doctor` names a checks script that
 never reads `FACTORY_ONLY_STAGE`.

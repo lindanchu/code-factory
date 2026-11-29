@@ -1210,7 +1210,10 @@ in `round-<N>/checks.md`. In a job of several repositories each repository's run
 for its own commit (`fx checks <job> --repo <name>`), and `checks.reused` is per repository.
 `fx checks <job> --only <stage> -- <test arguments>` runs one stage of the script with the
 script's own setup (containers, test database) for a builder's single test; it is never kept
-for the gate (init.md, Stages). Tell the user in one line. Every other step of the round runs
+for the gate (init.md, Stages). A script whose toolchain is only in its container has a `run`
+stage, and `fx run --job` answers at once (exit 127, before any waiting) when the program it
+starts is not where it would run, naming this repository's way: the `run` stage, the stages, or
+that the script has none (then the builder reports that single tests could not be run). Tell the user in one line. Every other step of the round runs
 as always, a failure is never taken over, and `fx pr` still runs the checks on what it
 pushes when merging the target branch made a new commit. When `checks.reused` is false
 and `not_reused_because` is there, that is what changed since the builder's run.
@@ -1506,6 +1509,12 @@ is saved without the user's approval.
      **merges** of lessons that say the same thing (one rewording plus the
      deletions) and the moves above come first, until the file is back under
      the limit; when rewording, add tags to lessons in `stats.untagged`.
+   - a build report that says single tests could not be run (the runner is only
+     in the checks script's container and the script has no stages) is no
+     lesson: offer the user, in the same question, to add `::fx-stage`
+     markers and a `run` stage to that checks script as init.md, "Stages"
+     says (the script is the factory repository's: change it there, then
+     `fx selftest`).
    Ask with AskUserQuestion (`multiSelect: true`, at most 4 options per
    question, so split across questions; each option says which job and source
    it comes from, or why it moves or merges). The user can type corrections
