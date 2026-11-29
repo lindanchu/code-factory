@@ -41,14 +41,17 @@ project's host (GitHub or GitLab) and whether UI checks are on.
 6. If `path_hint` is set, mention it once: fx finds the tools it installed by
    itself; the user only needs it to use them in their own terminal.
 7. **The sandbox VM** (optional): jobs, reviews of colleagues' merge requests and `fx audit-scan`
-   run on this machine, so a factory works without it. It is needed only for a factory whose
-   factory.json says `"sandbox": {"jobs": "box"}` (opt-in): there each review and each job runs in
-   a box of the VM, and a job stops before its setup without it. `python3 ${CLAUDE_SKILL_DIR}/fx
-   sandbox status` says which (`jobs`: `host` or `box`). In box mode and not `ok` → tell the user in
-   plain words: a Linux VM of its own (`fx-sandbox`, Lima; the memory and CPUs the user gives it,
-   60 GB of disk, the first set-up takes 10 to 20 minutes) where each review and each job runs in a
-   box that sees none of this machine's files or keys and reaches only the package registries, and
-   only while it installs. Ask
+   run on this machine, so a factory works without it. The VM is for the full ZAP scan
+   (`security.zap_mode: "full"`): ZAP and its browser then run in the VM's Docker, with the VM's
+   memory, against the app on this machine; without the VM that scan runs with this machine's
+   Docker, with a note. Recommend it to a factory whose `zap_mode` is `full`. It is also needed
+   for a factory whose factory.json says `"sandbox": {"jobs": "box"}` (opt-in): there each review
+   and each job runs in a box of the VM, and a job stops before its setup without it. `python3 ${CLAUDE_SKILL_DIR}/fx
+   sandbox status` says which (`jobs`: `host` or `box`). Not `ok`, in box mode or with
+   `zap_mode` full → tell the user in plain words: a Linux VM of its own (`fx-sandbox`, Lima; the memory and CPUs the user gives it,
+   60 GB of disk, the first set-up takes 10 to 20 minutes) where the full ZAP scan runs, and in box
+   mode each review and each job runs in a box that sees none of this machine's files or keys and
+   reaches only the package registries, and only while it installs. Ask
    with AskUserQuestion whether to set it up now. Lima itself is the user's to install (`install`
    in the output); then `fx sandbox install`, which the first time answers `next: ask-size`: ask
    the user its size as in SKILL.md (**The sandbox's size**), then `fx sandbox install --memory

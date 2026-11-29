@@ -1,6 +1,7 @@
-# fx-sandbox: the Linux VM where colleagues' merge requests run (fx sandbox install). It mounts nothing of this machine
-# and has its own Docker, never this machine's. Each review runs in its own box inside it (a Sysbox system container
-# with its own Docker), deleted when the review ends. See "Sandbox" in fx.
+# fx-sandbox: the Linux VM of fx sandbox install. The full ZAP scan (security.zap_mode full) runs in its Docker; with
+# factory.json "sandbox": {"jobs": "box"} each job and review runs in its own box inside it too (a Sysbox system
+# container with its own Docker), deleted when it ends. It mounts nothing of this machine and has its own Docker, never
+# this machine's. See "Sandbox" in fx.
 minimumLimaVersion: "1.0.0"
 images:
 - location: "https://cloud-images.ubuntu.com/releases/24.04/release/ubuntu-24.04-server-cloudimg-amd64.img"

@@ -66,6 +66,11 @@ them to create a separate repository for the factory (for example
   a box from before (3.17 or box mode) loses it at its next step, since its clones here are
   its files: `fx setup <job>` then installs here by itself; any other step answers exit code
   3 with `next: setup` once: run its `command`, then the step again.
+  **The sandbox VM is for the full ZAP scan** (`security.zap_mode: "full"`): ZAP runs in the
+  VM's Docker, with the VM's memory, against the app here; the quick scan stays on this
+  machine's Docker. Without the VM (or when it cannot reach the app) the full scan runs here,
+  never stopping the gate, and a `zap:` note says so: tell the user once that `fx sandbox
+  install` (with their yes) moves it into the VM.
   **Boxes (opt-in).** A factory whose factory.json says `"sandbox": {"jobs": "box"}` runs
   them instead in a box of their own in the sandbox VM, as fx 3.8 to 3.17 did: an install
   script there finds no key of this machine, and the box reaches the package registries
@@ -87,8 +92,9 @@ them to create a separate repository for the factory (for example
   many CPUs the VM may have. Options: its `options`, the first marked (Recommended) with its
   `suggest.why` (what the VM was measured to use), and say the machine's size
   (`machine`), the most it can give (`most_gib`) and that the user may type their own.
-  Then `fx sandbox install --memory <GiB> --cpus <n>` with their answer. Its `next:
-  ask-restart`: what runs in the VM (jobs' boxes, in box mode) stops when the new size restarts it; ask whether now
+  Then `fx sandbox install --memory <GiB> --cpus <n>` with their answer (a full ZAP scan, ZAP and its
+  browser, needs several GiB of it). Its `next:
+  ask-restart`: what runs in the VM (a full ZAP scan; jobs' boxes, in box mode) stops when the new size restarts it; ask whether now
   (their running commands stop, and start again at their next command: then add
   `--restart`) or later. In box mode a web's and a desktop app's browsers run in the VM; a
   mobile app's phones and build, and a desktop app's real Windows build, run on this machine

@@ -266,6 +266,9 @@ answers did not settle:
      finds SQL injection and XSS that watching traffic never does, adds minutes
      to a gate, and writes junk through every form. Recommend it only when
      `app.up` gives each job a throw-away database; never decide it for the user.
+     It runs in the sandbox VM's Docker, with the VM's memory, when the machine has
+     the VM (`fx sandbox install`, /auto-factory:code install step 7); without it,
+     with this machine's Docker as the quick scan does.
    - How does a test account log in, so ZAP (and every agent, through `fx login`) sees
      more than the login page? Do not write it yourself: spawn the login agent as
      **Scanner login** in SKILL.md says, with `init` and both kinds (`web`, and `api`
