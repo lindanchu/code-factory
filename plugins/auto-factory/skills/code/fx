@@ -11373,10 +11373,11 @@ ZAP_PLAN_DONE_RE = re.compile(r"^Automation plan (succeeded|failed)")
 ZAP_EXIT_GRACE = int(os.environ.get("FACTORY_ZAP_EXIT_GRACE", "30") or 30)  # seconds ZAP has to end after its plan
 
 
-def zap_plan_run(cmd, cname, env, timeout):
+def zap_plan_run(cmd, cname, env, timeout, docker=("docker",)):
     """docker run of a ZAP Automation Framework plan. ZAP said its plan was over (its report written) and then never
     ended: a browser crawl it had stopped kept a thread alive, and the gate waited half an hour for nothing. Once it
-    says so, it has ZAP_EXIT_GRACE seconds, then its container is stopped. A CompletedProcess like run()'s."""
+    says so, it has ZAP_EXIT_GRACE seconds, then its container is stopped. A CompletedProcess like run()'s. docker:
+    the Docker command that ran it (the sandbox VM's for a full scan there)."""
     proc = subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                             errors="surrogateescape")
     lines, done = [], threading.Event()
@@ -11393,7 +11394,7 @@ def zap_plan_run(cmd, cname, env, timeout):
     reader = threading.Thread(target=read_, daemon=True)
     reader.start()
     try:
-        return zap_plan_wait(cmd, cname, proc, reader, lines, done, timeout)
+        return zap_plan_wait(cmd, cname, proc, reader, lines, done, timeout, docker)
     finally:
         if proc.poll() is None:
             proc.kill()
@@ -11402,7 +11403,7 @@ def zap_plan_run(cmd, cname, env, timeout):
         proc.stdout.close()
 
 
-def zap_plan_wait(cmd, cname, proc, reader, lines, done, timeout):
+def zap_plan_wait(cmd, cname, proc, reader, lines, done, timeout, docker=("docker",)):
     """zap_plan_run's wait: for the container to end, or for ZAP_EXIT_GRACE seconds once its plan is over."""
     end = time.time() + timeout
     while proc.poll() is None:
@@ -11410,7 +11411,7 @@ def zap_plan_wait(cmd, cname, proc, reader, lines, done, timeout):
             try:
                 proc.wait(timeout=ZAP_EXIT_GRACE)
             except subprocess.TimeoutExpired:
-                try_out(["docker", "stop", "-t", "5", cname], timeout=60)
+                try_out(list(docker) + ["stop", "-t", "5", cname], timeout=60)
                 try:
                     proc.wait(timeout=30)
                 except subprocess.TimeoutExpired:
@@ -13849,6 +13850,10 @@ def cost_expected(cfg, factory, kind):
         # a whole test suite and every later package was counted at that for as long as it was built. Those
         # measurements say nothing about a package now (see cmd_run): only what was measured since counts.
         seen = [s for s in seen if s.get("at_rest")]
+    if seen and seen[-1].get("zap_vm"):
+        # Its last full ZAP scan ran in the sandbox VM (3.18): what a scan here used (the most memory a gate ever held,
+        # ZAP and its browser) says nothing about this step any more, while its scans keep running there.
+        seen = [s for s in seen if s.get("zap_vm")]
     seen = seen[-int(cfg["remember"]):]
     if seen:
         return {p: max(float(s.get(p, 0) or 0) for s in seen) * cfg["safety"] for p in POOLS}, "measured (%d)" % len(seen)
@@ -13861,12 +13866,13 @@ def cost_expected(cfg, factory, kind):
     return {"share": guess}, "a first guess: not measured on this machine yet"
 
 
-def cost_learn(factory, kind, peak, seconds):
+def cost_learn(factory, kind, peak, seconds, zap_vm=False):
+    """zap_vm: the step's full ZAP scan ran in the sandbox VM, so its memory is not in what was measured here."""
     with ledger_lock():
         c = costs_load()
         rows = c.setdefault("%s|%s" % (factory or "-", kind), [])
         rows.append(dict({p: round(float(peak.get(p, 0) or 0), 1) for p in POOLS}, seconds=round(seconds), at=int(time.time()),
-                         **({"at_rest": True} if kind == "package" else {})))
+                         **dict({"at_rest": True} if kind == "package" else {}, **({"zap_vm": True} if zap_vm else {}))))
         del rows[:-10]
         write_atomic(os.path.join(ledger_dir(), "costs.json"), json.dumps(c, indent=1))
 
@@ -14278,7 +14284,8 @@ def place_learn(lease, peak=None, cpu=None, samples=None):
     if not (float(peak.get("docker_mb", 0) or 0) or float(peak.get("host_mb", 0) or 0) or cpu):
         return  # nothing of it was seen (no container, no process of fx's): that is not the same as using nothing
     cost_learn(lease.get("factory"), lease["kind"], {"docker_mb": peak.get("docker_mb", 0), "host_mb": peak.get("host_mb", 0),
-                                                    "cpu": cpu}, time.time() - (lease.get("started") or time.time()))
+                                                    "cpu": cpu}, time.time() - (lease.get("started") or time.time()),
+               zap_vm=bool(lease.get("zap_vm")))
 
 
 PROGRESS_FILE = "progress.json"
@@ -20035,9 +20042,244 @@ def zap_cpus():
     return min(n, _DOCKER_NCPU[0]) if _DOCKER_NCPU[0] else None
 
 
+# --- The full scan in the sandbox VM (3.18). security.zap_mode "full" attacks the app for up to zap_minutes, and ZAP
+# with its browser took most of this machine's memory while it did. It runs in the VM's own Docker instead, against
+# the app on this machine, and its memory is the VM's. The quick (baseline) scan stays on this machine's Docker. A VM
+# that is not there, or cannot reach the app, never stops a gate: the full scan runs here as before, with a note.
+
+ZAP_VM_DIR = os.environ.get("FACTORY_ZAP_VM_DIR") or "/tmp/fx-zap"  # in the VM: one folder for each run, then deleted
+ZAP_VM_TUNNEL_SEC = 20  # how long the VM may take to see the app through the tunnel
+
+
+def zap_full_on_host_for_tests():
+    """fx's own tests (FACTORY_FAKE_MACHINE) run the full scan with this machine's Docker (the stub), unless a test of
+    the VM's scan asks for the VM (FACTORY_TEST_ZAP_VM)."""
+    return bool(os.environ.get("FACTORY_FAKE_MACHINE")) and not os.environ.get("FACTORY_TEST_ZAP_VM")
+
+
+def zap_vm_ports(ctx, job, urls):
+    """The ports the VM is to reach on this machine: each scanned app's, and the others of the job's block that answer
+    (a web app's browser calls its API on the next port)."""
+    ports = []
+    for u in urls:
+        try:
+            p = urllib.parse.urlparse(u).port
+        except ValueError:
+            p = None
+        if p and p not in ports:
+            ports.append(p)
+    base = (job or {}).get("port")
+    if isinstance(base, int) and getattr(ctx, "cfg", None):
+        for p in range(base, base + ports_step(ctx)):
+            if p in ports:
+                continue
+            try:
+                socket.create_connection(("127.0.0.1", p), timeout=0.3).close()
+                ports.append(p)
+            except OSError:
+                pass
+    return ports
+
+
+def zap_vm_bridge():
+    """The address of the VM on its Docker's own network (docker0), where the tunnel ends so that ZAP, in a container
+    of that network, reaches it, and nothing of Lima's sees it: Lima forwards every port the VM listens on at
+    127.0.0.1 to this machine's 127.0.0.1, and a tunnel ending there would take the app's own port here (or loop back
+    to itself). The VM's sshd lets a tunnel choose its address (GatewayPorts clientspecified, written once). None when
+    the VM cannot say."""
+    script = ("# fx-zap-vm\nf=/etc/ssh/sshd_config.d/fx-zap.conf\nif ! test -f $f; then echo 'GatewayPorts clientspecified'"
+              " > $f; systemctl reload ssh 2>/dev/null || systemctl reload sshd 2>/dev/null || true; fi\n"
+              "docker network inspect bridge --format '{{(index .IPAM.Config 0).Gateway}}'")
+    try:
+        text = vm_text(vm_run(["sudo", "bash", "-c", script], timeout=120, merge=False)).strip()
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    last = text.splitlines()[-1].strip() if text else ""
+    return last if re.fullmatch(r"\d+\.\d+\.\d+\.\d+", last) else None
+
+
+def zap_vm_tunnel(addr, ports):
+    """ssh -R from this machine into the VM (Lima's own ssh settings): <addr>:<port> in the VM is this machine's
+    127.0.0.1:<port>. Lima's network reaches this machine's loopback at host.lima.internal with QEMU, but with vz only
+    through a gateway, and an app listening on 127.0.0.1 alone is reached that way by neither: the tunnel works for
+    both. (process, None) or (None, why not)."""
+    try:
+        row = sandbox_vm_row() or {}
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return None, "limactl list failed: %s" % e
+    cfg = row.get("sshConfigFile") or os.path.join(str(row.get("dir") or ""), "ssh.config")
+    if not shutil.which("ssh") or not os.path.isfile(cfg):
+        return None, "no ssh on this machine, or no ssh settings of the VM (%s)" % cfg
+    argv = ["ssh", "-F", cfg, "-N", "-o", "BatchMode=yes", "-o", "ExitOnForwardFailure=yes", "-o",
+            "ServerAliveInterval=30"]
+    for p in ports:
+        argv += ["-R", "%s:%d:127.0.0.1:%d" % (addr, p, p)]
+    try:
+        proc = subprocess.Popen(argv + [row.get("hostname") or "lima-%s" % SANDBOX_VM], stdin=subprocess.DEVNULL,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    except OSError as e:
+        return None, "ssh did not start: %s" % e
+    probe = ("# fx-zap-vm\nfor i in $(seq 1 %d); do (exec 3<>/dev/tcp/%s/%d) 2>/dev/null && exit 0; "
+             "sleep 0.5; done; exit 1" % (ZAP_VM_TUNNEL_SEC * 2, addr, ports[0]))
+    try:
+        ok = vm_run(["bash", "-c", probe], timeout=ZAP_VM_TUNNEL_SEC + 60).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        ok = False
+    if ok and proc.poll() is None:
+        return proc, None
+    zap_vm_tunnel_close(proc)
+    said = (proc.stderr.read() or b"").decode("utf-8", "replace").strip().splitlines()[-1:] if proc.stderr else []
+    return None, "the tunnel into the VM did not open%s" % (": " + said[0][:200] if said else "")
+
+
+def zap_vm_tunnel_close(proc):
+    if proc is None:
+        return
+    if proc.poll() is None:
+        proc.terminate()
+        try:
+            proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+    if proc.stderr and not proc.stderr.closed:
+        proc.stderr.close()
+
+
+def zap_vm_gateway(port):
+    """Without the tunnel: this machine as the VM's network reaches it (host.lima.internal), when the app answers
+    there (QEMU, or an app that listens on more than 127.0.0.1). Its address, or None."""
+    script = ("# fx-zap-vm\nip=$(getent ahostsv4 host.lima.internal | awk 'NR==1{print $1}'); test -n \"$ip\" && "
+              "(exec 3<>/dev/tcp/$ip/%d) 2>/dev/null && echo \"ip=$ip\"" % port)
+    try:
+        text = vm_text(vm_run(["bash", "-c", script], timeout=60))
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return next((l[3:].strip() for l in text.splitlines() if l.startswith("ip=") and l[3:].strip()), None)
+
+
+def zap_vm_network(vm, url):
+    """zap_network's answer for the VM: the app at host.docker.internal, as with Docker Desktop here, that name being
+    where the tunnel ends (or this machine, through Lima's network), and out of any proxy the VM's Docker has.
+    (flags, target, note)."""
+    target = re.sub(r"//(127\.0\.0\.1|localhost)([:/]|$)", r"//host.docker.internal\2", url)
+    np = "127.0.0.1,localhost,::1,host.docker.internal,%s" % vm["addr"]
+    return ["--add-host", "host.docker.internal:%s" % vm["addr"], "-e", "no_proxy=%s" % np, "-e",
+            "NO_PROXY=%s" % np], target, None
+
+
+@contextlib.contextmanager
+def zap_vm_place(ctx, job, urls, notes):
+    """Where a scan's ZAP runs: {docker, addr, how, map} for the sandbox VM's Docker (a full scan, the VM up, the app
+    reached from it), or None for this machine's Docker (the quick scan always; a full one without the VM, with a
+    note)."""
+    if zap_mode(ctx) != "full" or zap_full_on_host_for_tests():
+        yield None
+        return
+    ok, why = sandbox_up()
+    if not ok:
+        notes.append("zap: the full scan ran with this machine's Docker, as the sandbox VM is not ready (%s): fx sandbox "
+                     "install sets it up, and the full scan then runs there, with memory of its own" % why)
+        yield None
+        return
+    ports = zap_vm_ports(ctx, job, urls)
+    addr = zap_vm_bridge() if ports else None
+    proc, why = zap_vm_tunnel(addr, ports) if addr else (None, "no port to reach" if not ports else
+                                                          "the VM's Docker network did not say its address")
+    vm = None
+    if proc:
+        vm = {"how": "tunnel", "addr": addr}
+    else:
+        ip = zap_vm_gateway(ports[0]) if ports else None
+        vm = {"how": "gateway", "addr": ip} if ip else None
+    if not vm:
+        notes.append("zap: the full scan ran with this machine's Docker: the sandbox VM could not reach the app (%s)"
+                     % why)
+        yield None
+        return
+    vm["docker"] = vm_argv(["sudo", "docker"])
+    vm["map"] = lambda u: zap_vm_network(vm, u)[1]
+    try:
+        yield vm
+    finally:
+        zap_vm_tunnel_close(proc)
+
+
+def zap_vm_image(image):
+    """The ZAP image in the VM, the very one this machine's Docker has (by its id): loaded from here once (docker save
+    | docker load), so the VM never pulls another :stable than the one the baseline came from. One this machine does
+    not have (a digest it never pulled) the VM pulls. (what to run there, None) or (None, why not)."""
+    r = run(["docker", "image", "inspect", "--format", "{{.Id}}", image], check=False, timeout=60)
+    want = (r.stdout or "").strip() if r.returncode == 0 else ""
+    try:
+        if not want:
+            p = vm_run(["sudo", "docker", "pull", image], timeout=3600)
+            return (image, None) if p.returncode == 0 else (None, "the sandbox VM could not pull %s: %s" % (
+                image, vm_text(p).strip()[-300:]))
+        have = lambda: vm_text(vm_run(["sudo", "docker", "image", "inspect", "--format", "{{.Id}}", want],
+                                      timeout=120, merge=False)).strip()
+        if have() == want:
+            return want, None
+        save = subprocess.Popen(["docker", "save", image], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        try:
+            subprocess.run(vm_argv(["sudo", "docker", "load"]), stdin=save.stdout, stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL, timeout=3600)
+        finally:
+            save.stdout.close()
+            save.wait()
+        return (want, None) if have() == want else (None, "the ZAP image %s could not be copied into the sandbox VM"
+                                                    % image)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return None, "the sandbox VM did not answer about the ZAP image: %s" % e
+
+
+def zap_vm_put(wrk, rdir, names, auth=None):
+    """A run's folder in the VM, open to ZAP's own user, with the files it reads (a plan, an OpenAPI description) and,
+    beside it, the login's variables for --env-file (only root reads that file)."""
+    q = shlex.quote
+    p = vm_run(["sudo", "bash", "-c", "# fx-zap-vm\nset -e\nrm -rf %s %s.env\nmkdir -p %s\nchmod 777 %s" % (
+        q(wrk), q(wrk), q(wrk), q(wrk))], timeout=60)
+    if p.returncode != 0:
+        raise FxError("the full scan's folder could not be made in the sandbox VM: %s" % vm_text(p)[-300:], code=3)
+    for n in names:
+        with open(os.path.join(rdir, n), "rb") as f:
+            data = f.read()
+        vm_run(["sudo", "bash", "-c", "# fx-zap-vm\ncat > %s && chmod 644 %s" % (q(wrk + "/" + n), q(wrk + "/" + n))],
+               data=data, timeout=120)
+    if auth:
+        text = "".join("%s=%s\n" % (k, str(v).replace("\n", " ")) for k, v in auth.items())
+        vm_run(["sudo", "bash", "-c", "# fx-zap-vm\numask 077 && cat > %s" % q(wrk + ".env")], data=text.encode(),
+               timeout=60)
+
+
+def zap_vm_get(wrk, name, dest):
+    """A run's report, out of the VM to where the rest of the scan reads it."""
+    p = vm_run(["sudo", "cat", "%s/%s" % (wrk, name)], timeout=300, merge=False)
+    if p.returncode == 0 and p.stdout:
+        with open(dest, "wb") as f:
+            f.write(p.stdout)
+
+
+def zap_vm_clean(wrk):
+    try:
+        vm_run(["sudo", "bash", "-c", "# fx-zap-vm\nrm -rf %s %s.env" % (shlex.quote(wrk), shlex.quote(wrk))],
+               timeout=120)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+
+
 def scan_zap(ctx, job, url, rdir, notes=None, image=None, only=None, on_pass=None, api_at=None, api_routes=None,
              web=None):
-    """image: which image to run, when not the one security.zap_image names. only: the names of the runs to make (zap,
+    """scan_zap_in, in the place zap_vm_place gives a full scan: the sandbox VM's Docker when it is there, else this
+    machine's, as the quick scan always runs."""
+    notes = notes if notes is not None else []
+    with zap_vm_place(ctx, job, [url] + ([api_at[1]] if api_at else []), notes) as vm:
+        return scan_zap_in(ctx, job, url, rdir, notes, image, only, on_pass, api_at, api_routes, web, vm)
+
+
+def scan_zap_in(ctx, job, url, rdir, notes=None, image=None, only=None, on_pass=None, api_at=None, api_routes=None,
+                web=None, vm=None):
+    """vm: zap_vm_place's answer, None to run with this machine's Docker. image: which image to run, when not the one security.zap_image names. only: the names of the runs to make (zap,
     zap-api), when not all of them. on_pass(name, findings): called as each run is over with its login kept to the
     end (fx selftest keeps it, so that a later run that fails does not cost this one). api_at: (view, url) of a second
     running copy of the app with its own database (security.zap_parallel, zap_twin): the API scan then runs against it
@@ -20049,6 +20291,15 @@ def scan_zap(ctx, job, url, rdir, notes=None, image=None, only=None, on_pass=Non
     image = image or ctx.c("security.zap_image", ZAP_IMAGE) or ZAP_IMAGE
     notes = notes if notes is not None else []
     os.makedirs(rdir, exist_ok=True)
+    if vm:
+        got, why = zap_vm_image(image)
+        if got:
+            image = got
+            if _PLACES:  # what the step measures on this machine no longer holds ZAP: see cost_expected
+                _PLACES[-1].lease["zap_vm"] = True
+        else:
+            notes.append("zap: the full scan ran with this machine's Docker: %s" % why)
+            vm = None
     names = [r[0] for r in zap_runs(ctx, "http://placeholder/") if only is None or r[0] in only]
     api_file = None
     if api_routes is not None and "zap-api" in names:
@@ -20083,7 +20334,7 @@ def scan_zap(ctx, job, url, rdir, notes=None, image=None, only=None, on_pass=Non
     web_plan = None
     if web and web.get("web_routes") and "zap" in names:
         web_plan = "zap-plan.yaml"
-        _f, web_target, _n = zap_network(url)
+        web_target = vm["map"](url) if vm else zap_network(url)[1]
         write_atomic(os.path.join(rdir, web_plan), zap_web_plan(ctx, web_target, web, "zap.json") + "\n")
         notes.append("zap: the web scan attacked %d of %s routes, the ones the job's change reaches (at low strength, "
                      "for at most %d minutes%s); its classic spider and passive rules covered the whole app "
@@ -20100,7 +20351,7 @@ def scan_zap(ctx, job, url, rdir, notes=None, image=None, only=None, on_pass=Non
         logins = scanner_logins(ctx, job, url, ["web", "api"] if kinds == ["api"] else kinds)
     at = {}  # kind: (view, the app's URL, docker flags, the URL ZAP reaches it at)
     for kind, (view, app_url) in (("web", (job, url)), ("api", api_at if apart else (job, url))):
-        flags, target, note = zap_network(app_url)
+        flags, target, note = zap_vm_network(vm, app_url) if vm else zap_network(app_url)
         if note and note not in notes:
             notes.append(note)
         at[kind] = (view, app_url, flags, target)
@@ -20108,11 +20359,11 @@ def scan_zap(ctx, job, url, rdir, notes=None, image=None, only=None, on_pass=Non
     stem = "fx-zap-%s-%s" % (re.sub(r"[^a-zA-Z0-9_.-]", "-", str(job.get("id") or "job"))[:40].strip("-.") or "job",
                              secrets.token_hex(3))
     held = _PLACES[-1].lease["id"] if _PLACES else ""  # read once: the runs side by side are threads of this step
-    cpus = zap_cpus()
+    cpus = None if vm else zap_cpus()  # in the VM: its own CPUs are the limit
     if cpus and apart:
         cpus = max(0.5, round(float(cpus) / 2, 2))  # the step's share of the machine, between its two scans
-    home = hasattr(os, "getuid")
-    if not home:
+    home = hasattr(os, "getuid") and not vm  # in the VM ZAP runs as its image's own user, in a folder open to it
+    if not home and not vm:
         os.chmod(rdir, 0o777)  # no uid to run as: the ZAP container writes its report as its own user
     tokens = {"all": sorted({v for _, v, _ in logins.values() if v}, key=len, reverse=True)}
     started = []
@@ -20121,10 +20372,12 @@ def scan_zap(ctx, job, url, rdir, notes=None, image=None, only=None, on_pass=Non
         """One run: (its report's data, None), or (None, why it gave none). Raises ScannerLogin."""
         view, app_url, flags, target = at[kind]
         cname = "%s-%s" % (stem, kind) if apart else stem
+        dk = vm["docker"] if vm else ["docker"]
+        wrk = "%s/%s" % (ZAP_VM_DIR, cname) if vm else rdir  # the VM sees nothing of this machine: its own folder
         # --init: a browser crawl leaves Firefox's helpers behind, and with ZAP as process 1 nothing reaps them: an
         # Automation Framework plan then never ends after its report.
-        cmd = ["docker", "run", "--rm", "--init", "--name", cname, "--label", "fx.place=%s" % held,
-               "-v", "%s:/zap/wrk/:rw" % rdir]
+        cmd = dk + ["run", "--rm", "--init", "--name", cname, "--label", "fx.place=%s" % held,
+                    "-v", "%s:/zap/wrk/:rw" % wrk]
         if cpus:
             cmd += ["--cpus", str(cpus)]
         if home:
@@ -20135,11 +20388,16 @@ def scan_zap(ctx, job, url, rdir, notes=None, image=None, only=None, on_pass=Non
                     "-e", "JAVA_TOOL_OPTIONS=-Duser.home=/tmp/zap-user"]
         header, token, _ = logins.get(kind) or (None, None, None)
         env = None
+        auth = None
         if token:  # by name: the value stays out of the command line, and only the container gets it
-            cmd += ["-e", "ZAP_AUTH_HEADER", "-e", "ZAP_AUTH_HEADER_VALUE", "-e", "ZAP_AUTH_HEADER_SITE"]
             # Without a site ZAP adds the header to every request, and its browser also fetches fonts and CDN scripts.
-            env = dict(os.environ, ZAP_AUTH_HEADER=header, ZAP_AUTH_HEADER_VALUE=token,
-                       ZAP_AUTH_HEADER_SITE=urllib.parse.urlparse(target).hostname or "")
+            auth = {"ZAP_AUTH_HEADER": header, "ZAP_AUTH_HEADER_VALUE": token,
+                    "ZAP_AUTH_HEADER_SITE": urllib.parse.urlparse(target).hostname or ""}
+            if vm:  # a file of the VM beside the scan's folder, read by docker and deleted with the folder
+                cmd += ["--env-file", wrk + ".env"]
+            else:
+                cmd += ["-e", "ZAP_AUTH_HEADER", "-e", "ZAP_AUTH_HEADER_VALUE", "-e", "ZAP_AUTH_HEADER_SITE"]
+                env = dict(os.environ, **auth)
         start = [script]
         if home:
             start = ["sh", "-c", 'mkdir -p /tmp/zap-user && cp -R /home/zap/.ZAP /tmp/zap-user/.ZAP && '
@@ -20147,19 +20405,27 @@ def scan_zap(ctx, job, url, rdir, notes=None, image=None, only=None, on_pass=Non
         report = os.path.join(rdir, name + ".json")
         if os.path.exists(report):
             os.remove(report)
-        started.append(cname)
+        started.append((dk, cname))
+        t_run = time.time()
         try:
+            if vm:
+                zap_vm_put(wrk, rdir, [f for f in (web_plan, api_file) if f], auth)
             tail = [] if script == "zap.sh" else ["-J", name + ".json", "-I"]  # a plan names its own report
             full_cmd = cmd + flags + [image] + start + args + tail
             limit = max(1800, (zap_minutes(ctx) + 10) * 60)
-            r = (zap_plan_run(full_cmd, cname, env, limit) if script == "zap.sh"
+            r = (zap_plan_run(full_cmd, cname, env, limit, dk) if script == "zap.sh"
                  else run(full_cmd, check=False, env=env, timeout=limit))
+            if vm:
+                zap_vm_get(wrk, name + ".json", report)
         except subprocess.TimeoutExpired:
-            try_out(["docker", "stop", "-t", "5", cname], timeout=60)
+            try_out(dk + ["stop", "-t", "5", cname], timeout=60)
             return None, "ZAP timed out (%s)" % script
         except BaseException:
-            try_out(["docker", "stop", "-t", "5", cname], timeout=60)  # fx is being stopped: so is what it started
+            try_out(dk + ["stop", "-t", "5", cname], timeout=60)  # fx is being stopped: so is what it started
             raise
+        finally:
+            if vm:
+                zap_vm_clean(wrk)
         text = read(report, "") or ""
         log = r.stdout or ""
         for t in tokens["all"]:
@@ -20170,7 +20436,11 @@ def scan_zap(ctx, job, url, rdir, notes=None, image=None, only=None, on_pass=Non
         try:
             data = json.loads(text)
         except ValueError:
-            return None, "ZAP produced no report (see %s.log)" % name
+            killed = vm_oom_kills(t_run - 5) if vm else None
+            return None, "ZAP produced no report (see %s.log)%s" % (name, (
+                "; the sandbox VM ran out of memory during it (its kernel killed %s): a bigger VM (fx sandbox size, then "
+                "fx sandbox install --memory <GiB> --cpus <n>, on the person's word)" % ", ".join(
+                    sorted({k["process"] for k in killed}))) if killed else "")
         # Right after each run: did ZAP keep its own saved login to the end of it, and get past it?
         header, token, conf = logins.get(kind) or (None, None, None)
         if conf and conf.get("_kind") == kind:
@@ -20238,8 +20508,8 @@ def scan_zap(ctx, job, url, rdir, notes=None, image=None, only=None, on_pass=Non
             except FxError as e:
                 outcome[name] = e
     except BaseException:
-        for c in started:  # fx is being stopped: so is what it started, in both threads
-            try_out(["docker", "stop", "-t", "5", c], timeout=60)
+        for dk_, c in started:  # fx is being stopped: so is what it started, in both threads
+            try_out(dk_ + ["stop", "-t", "5", c], timeout=60)
         raise
     finally:
         pool.shutdown(wait=True)
@@ -21776,8 +22046,10 @@ def doctor_checks(ctx, issue=None, session=True, live=False):
                 "ready (%s)" % SANDBOX_VM if ok_ else "%s; until then a review stops before running a merge request, "
                                                       "and a job before its setup" % why_)
         else:
-            add("sandbox VM (advice)", True, "%s: %s" % ("ready (%s)" % SANDBOX_VM if ok_ else "not ready (%s)" % why_,
-                                                       jobs_where_words(ctx)))
+            add("sandbox VM (advice)", True, "%s: %s%s" % (
+                "ready (%s)" % SANDBOX_VM if ok_ else "not ready (%s)" % why_, jobs_where_words(ctx),
+                "; security.zap_mode is full, and that scan runs with this machine's Docker until fx sandbox install"
+                if not ok_ and zap_mode(ctx) == "full" else ""))
         if ok_:
             try:
                 offer = sandbox_size_offer(sandbox_vm_size(sandbox_vm_row()))
@@ -26143,9 +26415,14 @@ def sandbox_template(size=None):
     return path
 
 
+def vm_argv(argv):
+    """The command line that runs argv in the sandbox VM, as its user (sudo where it says)."""
+    return ["limactl", "shell", "--workdir", "/", SANDBOX_VM, "--"] + list(argv)
+
+
 def vm_run(argv, data=None, timeout=900, merge=True):
     """A command in the sandbox VM, as its user (sudo where it says). stdout (and stderr with merge) as bytes."""
-    cmd = ["limactl", "shell", "--workdir", "/", SANDBOX_VM, "--"] + list(argv)
+    cmd = vm_argv(argv)
     return subprocess.run(cmd, input=data, stdout=subprocess.PIPE, stderr=subprocess.STDOUT if merge else subprocess.PIPE,
                           timeout=timeout)
 
@@ -27579,7 +27856,7 @@ def cmd_sandbox(ctx, a):
         except (OSError, subprocess.TimeoutExpired):
             has = None
         res = {"ok": ok, "vm": SANDBOX_VM, "why": why or None, "size": has, "size_chosen": size,
-               "next": "go on" if ok else "fix what fx said"}
+               "used_for": jobs_where_words(ctx), "next": "go on" if ok else "fix what fx said"}
         if resized:
             res.update(resized)
         if sandbox_qemu():

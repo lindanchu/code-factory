@@ -385,7 +385,7 @@ apply to your factory.
 
 | To see | Set | Note |
 |---|---|---|
-| Attacks on the running app: SQL injection, XSS and the like | `security.zap_mode: "full"` | Off by default: ZAP writes junk through every form it finds, so `app.up` must give each job a throw-away database. Stops after `security.zap_minutes`. |
+| Attacks on the running app: SQL injection, XSS and the like | `security.zap_mode: "full"` | Off by default: ZAP writes junk through every form it finds, so `app.up` must give each job a throw-away database. Stops after `security.zap_minutes`. Runs in the sandbox VM's Docker when this machine has it (`fx sandbox install`), so ZAP and its browser take the VM's memory, not this machine's; without the VM, with this machine's Docker and a note. |
 | Pages behind the login | `security.zap_auth` (web login) | Worked out from the code by an agent at `init` (`login.md`), never written by hand: a command that prints a test account's session cookie, a `check` page that must answer 2xx with it, and the account's `role`. The value goes only to the ZAP container, which sends it only to the app's host, and is taken out of its reports. |
 | API routes no page links to | `security.zap_openapi` and `security.zap_api_auth` (API login) | Where the app serves its OpenAPI description, such as `/openapi.json`, and how a client of the API logs in (a token or key), kept apart from the web login. |
 | Web and API scans side by side, each on its own copy of the app | `security.zap_parallel: true` | Off by default (one after the other on the job's app). On: the API scan runs on a second copy of the app with its own database (and, in box mode, its own box in the sandbox VM), at the same time as the web scan: about half the time, and neither can break the other's login or data. Costs a second stack's memory while ZAP runs, its first setup, and on this machine a second clone of each repository. |
@@ -641,6 +641,16 @@ review stops before anything of the merge request is judged, and asks you. You c
 or run it on this machine without isolation; the last two take your reason in your own words, which is
 then printed on the Jira comment. Neither can be chosen before the sandbox has failed. Every comment says
 what really ran: the commit, the number of calls, each requirement's result, and what was simulated.
+
+**The sandbox VM and the full ZAP scan (3.18).** `security.zap_mode: "full"` attacks the app for up to
+`security.zap_minutes`, and ZAP with its browser is the heaviest thing a gate runs. On a machine with the
+sandbox VM it runs in the VM's own Docker: fx copies the scan's plan, its OpenAPI description and its login
+in, reaches the app on this machine through an ssh tunnel that ends on the VM's Docker network (or Lima's own
+network, where it reaches the app), runs the same ZAP image as this machine (copied in once, so the VM never
+scans with another `:stable`) and copies the report out; the rest of the scan reads it as before. Its memory
+is the VM's, so a gate no longer holds this machine's memory for ZAP. The quick scan (`baseline`) stays on
+this machine's Docker. Without the VM, or when the VM cannot reach the app, the full scan runs here as
+before, with a note that recommends `fx sandbox install`; it never stops a gate.
 
 **Where the code runs.** By default on this machine (since 3.18), like a job's commands: in the review's
 own clone, its own block of ports and its own stack, deleted when the review ends. A merge request is a

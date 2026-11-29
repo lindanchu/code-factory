@@ -190,6 +190,27 @@ elif name == "limactl":
         sys.exit(1 if mode == "unprovisioned" else 0)
     if rest[:1] == ["sudo"]:
         rest = rest[1:]
+    if rest[:2] == ["bash", "-c"] and "# fx-zap-vm" in rest[2]:  # a full scan's folder in the VM: a folder here
+        sys.exit(subprocess.run(["bash", "-c", rest[2]]).returncode)
+    if rest[:1] == ["cat"]:  # a full scan's report, out of the VM
+        try:
+            sys.stdout.write(open(rest[1]).read())
+        except OSError:
+            sys.exit(1)
+        sys.exit(0)
+    if rest[:2] == ["docker", "run"]:  # ZAP in the VM's own Docker: its report in the folder it was given
+        with open(os.environ["STUB_LOG"], "a") as f:
+            f.write(json.dumps({"tool": "vmdocker", "argv": rest}) + "\n")
+        wrk = rest[rest.index("-v") + 1].split(":/zap/wrk")[0]
+        report = rest[rest.index("-J") + 1] if "-J" in rest else "zap.json"
+        env_file = rest[rest.index("--env-file") + 1] if "--env-file" in rest else None
+        if env_file:
+            with open(os.environ["STUB_LOG"], "a") as f:
+                f.write(json.dumps({"tool": "vmdocker-env", "text": open(env_file).read()}) + "\n")
+        with open(os.path.join(wrk, report), "w") as f:
+            f.write(os.environ.get("STUB_ZAP_REPORT", json.dumps({"site": []})))
+        print(os.environ.get("STUB_ZAP_LOG", ""))
+        sys.exit(0)
     if rest[:2] == ["bash", "-c"]:
         s_ = rest[2]
         if "docker network create" in s_:
