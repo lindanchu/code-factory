@@ -1289,6 +1289,13 @@ stay `opus` there. To have them on Sonnet too, set both to `"sonnet"`, commit an
 - The VM's memory: one box per job at once (and per candidate or package). Its 6 GB held three small web
   jobs at once with room to spare (above); since 3.13 you choose it, from what fx measured (below).
 
+### Upgrading to 3.18.3: fx ui --seed starts the apps first
+
+- `fx ui <job> --seed` ran `ui/seed.sh` before the check started the apps, so a seed that talks to the backend found
+  nothing there, and an app started by hand beforehand was refused as not fx's own (#51). It now starts the job's apps
+  first, as the gate does, then seeds, and the check reuses those apps (with 3.18.2's record of an `app.up` that exits
+  after the app answers).
+
 ### Upgrading to 3.18.2: an app.up that exits a moment after the app answers
 
 - fx marked an app as its own only when `app.up` had already exited at the instant the health URL first answered. An

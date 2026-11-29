@@ -18720,6 +18720,7 @@ def cmd_ui(ctx, a):
     out_dir = os.path.abspath(a.out or os.path.join(uidir, "last-run"))
     seed = os.path.join(uidir, "seed.sh")
     if a.seed and os.path.exists(seed):
+        app_start(ctx, job)  # seed.sh talks to the apps, as in the gate: started first, then reused by the check
         if not run_seed(ctx, job, seed, out_dir):
             out({"ok": True, "job": a.job, "pass": False, "skipped": None,
                  "blocking": ["ui seed.sh failed, see %s" % os.path.join(out_dir, "seed.log")], "notes": [],
@@ -33496,7 +33497,7 @@ def build_parser():
     s.add_argument("job")
     s.add_argument("--script")
     s.add_argument("--out")
-    s.add_argument("--seed", action="store_true", help="run the job's ui/seed.sh first")
+    s.add_argument("--seed", action="store_true", help="start the apps and run the job's ui/seed.sh first, as the gate does")
     s.add_argument("--candidate", type=int, help="best-of-N: check candidate K's worktree and ui-cK/ files")
     s.add_argument("--app", action="store_true",
                    help="a desktop app: also build the real app on Windows and run the check on it (the gate always does)")
