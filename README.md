@@ -1289,6 +1289,15 @@ stay `opus` there. To have them on Sonnet too, set both to `"sonnet"`, commit an
 - The VM's memory: one box per job at once (and per candidate or package). Its 6 GB held three small web
   jobs at once with room to spare (above); since 3.13 you choose it, from what fx measured (below).
 
+### Upgrading to 3.18.1: a rework over a clone folder that kept leftovers
+
+- When a job's clone was removed, files a container had written as another user (root-owned build output, dependency
+  folders) could not be deleted, so the folder stayed without its git repository; `fx rework` saw the folder, skipped
+  the fresh clone and handed the builder a folder that was no clone (#47). A clone now counts only when its folder is
+  the top of a git work tree. The cleanup moves what it cannot delete aside (`<clone>.leftover-<time>`) and its answer
+  names it, to delete as that user; a rework does the same before it clones again, and fails plainly when it still
+  ends without a git clone of a repository.
+
 ### Upgrading to 3.18.0: jobs on this machine, the full ZAP scan in the VM, and eight fixes
 
 **Where jobs run (covers #44).** Jobs and reviews run on the factory's machine again. A job's setup, its agents'

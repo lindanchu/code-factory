@@ -1204,6 +1204,32 @@ def job_clone(ctx, dest, branch, start=None, repo=None):
     return dest
 
 
+def clone_present(wt):
+    """A clone is there when its folder is the top of a git work tree: a folder that only kept what could not be
+    deleted (files a container wrote as another user) is no clone."""
+    if not wt or not os.path.isdir(wt) or not os.path.lexists(os.path.join(wt, ".git")):
+        return False
+    r = git(["rev-parse", "--show-toplevel"], wt, check=False)
+    return r.returncode == 0 and os.path.realpath((r.stdout or "").strip()) == os.path.realpath(wt)
+
+
+def clone_leftover_aside(wt):
+    """Free a clone's path of what a deletion left behind: deleted when it can be, else moved aside next to it (a
+    rename only needs the parent folder). Returns where it went, or None when nothing was left."""
+    if not wt or not os.path.lexists(wt):
+        return None
+    shutil.rmtree(wt, ignore_errors=True)
+    if not os.path.lexists(wt):
+        return None
+    aside = "%s.leftover-%s" % (wt.rstrip("/"), time.strftime("%Y%m%d-%H%M%S"))
+    k = 1
+    while os.path.lexists(aside):
+        k += 1
+        aside = "%s.leftover-%s-%d" % (wt.rstrip("/"), time.strftime("%Y%m%d-%H%M%S"), k)
+    os.rename(wt, aside)
+    return aside
+
+
 def unsaved_work(ctx, job, wt=None, repo=None):
     """Commits not on the remote, uncommitted changes, or untracked files (not build artifacts) in a clone."""
     wt = wt or job.get("worktree")
@@ -1245,11 +1271,17 @@ def drop_clone(ctx, job, force=False):
     clone_containers_stop([t for t in twins if os.path.isdir(t)], ctx.work)
     for t in twins:  # the API scan's copies of the clones (security.zap_parallel on this machine)
         shutil.rmtree(t, ignore_errors=True)
+    leftovers = []
     for n in names:
         e = job["repos"][n]
         if e.get("setup_done"):
             clone_size_learn(ctx, e["worktree"])
-        shutil.rmtree(e["worktree"], ignore_errors=True)
+        try:
+            aside = clone_leftover_aside(e["worktree"])
+        except OSError as err:
+            aside = "%s (could not be moved aside: %s)" % (e["worktree"], err)
+        if aside:
+            leftovers.append(aside)
         e["clone_removed_at"] = now()
     for p_ in packages.values():
         shutil.rmtree(p_.get("clone") or "", ignore_errors=True)  # merged into the job's branch already
@@ -1258,6 +1290,9 @@ def drop_clone(ctx, job, force=False):
     if os.path.isdir(home) and not os.listdir(home):
         os.rmdir(home)
     job_boxes_rest(ctx, job["id"], end=True)  # the job is over: its boxes go, with what they held
+    if leftovers:
+        return ("removed; files this machine's user cannot delete (written by a container as another user) were "
+                "left in %s: delete them as that user (for example sudo rm -rf)" % ", ".join(leftovers))
     return "removed"
 
 
@@ -8039,9 +8074,14 @@ def cmd_rework(ctx, a):
             os.makedirs(arch, exist_ok=True)
             os.replace(os.path.join(jd, name), os.path.join(arch, name))
     for n in job_clones(job):
-        if not os.path.isdir(job["repos"][n].get("worktree") or ""):
+        if not clone_present(job["repos"][n].get("worktree")):
             rework_clone(ctx, job, n, notes, remote_heads(ctx.url(n))[0] if job["repos"][n].get("role") == "change"
                          else {})
+    for n in job_clones(job):
+        if not clone_present(job["repos"][n].get("worktree")):
+            raise FxError("the rework has no git clone of %s at %s; nothing was changed for the builder: run "
+                          "the rework again, or move that folder aside first" % (n, job["repos"][n].get("worktree")),
+                          code=3)
     for n in job_names(job, "change"):
         take_remote_branch(ctx, job, job["repos"][n]["worktree"], notes, repo=n)
     slot, port = free_slot(ctx, job["id"], prefer=job.get("port"))  # its old ports, unless a job took them since
@@ -32546,8 +32586,12 @@ def rework_clone(ctx, job, name, notes, heads):
     e = job["repos"][name]
     wt = e.get("worktree") or job_clone_dir(ctx, job["id"], name)
     e["worktree"] = wt
-    if os.path.isdir(wt):
+    if clone_present(wt):
         return
+    aside = clone_leftover_aside(wt)  # what the last cleanup could not delete is no clone: it would hide the fresh one
+    if aside:
+        notes.append("%s held no git clone, only files that could not be deleted (written by a container as another "
+                      "user): moved to %s; delete them as that user" % (wt, aside))
     if e.get("role") == "run":
         run_clone(ctx, wt, e.get("base_branch") or ctx.rc(name, "base_branch", "main"), name)
     elif e["branch"] in heads:
