@@ -505,8 +505,10 @@ pages):
   does, and their CI should run it on the base branch (or on a schedule); write that in the
   repository's `testing.md`.
 
-**Network in the job's box.** A job's commands run in a box of their own (fx
-sandbox). Only the install steps reach the network, through a proxy that lets
+**Network in the job's box (box mode only).** By default a job's commands run on
+this machine, with its network. A factory with `"sandbox": {"jobs": "box"}` runs
+them in a box of their own (fx sandbox), and the rest of this paragraph is for
+it; a script written this way works on this machine too. Only the install steps reach the network, through a proxy that lets
 through the package registries, the operating systems' package mirrors and
 `sandbox.allow`: `setup` and `fx run --job <job> --install`. Inside them `docker
 build` and `docker run` (and compose) get the proxy by themselves, so a

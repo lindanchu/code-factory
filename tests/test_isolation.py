@@ -314,7 +314,7 @@ class JobBoxTest(FxTestCase):
     """A job's own commands run in its own box (3.8): setup and installs with the registries only, everything else
     without; a job waiting for a person has its box stopped; the box goes with the job's clones; no sandbox stops the
     job before its setup."""
-    cfg = {"setup": "echo setup-ran"}
+    cfg = {"setup": "echo setup-ran", "sandbox": {"jobs": "box"}}  # boxes are opt-in since 3.18
 
     def setUp(self):
         super().setUp()
@@ -767,7 +767,7 @@ class RealJobFlowTest(FxTestCase):
     tools = ("gitleaks", "semgrep", "osv-scanner", "docker")
     cfg = {"setup": "npm init -y >/dev/null && npm install --no-audit --no-fund is-number@7.0.0",
            "app": {"up": "node server.js {port}", "health": "/health", "start_timeout_sec": 60},
-           "ports": {"base": 25300, "step": 10}}
+           "ports": {"base": 25300, "step": 10}, "sandbox": {"jobs": "box"}}
 
     def setUp(self):
         super().setUp()
@@ -854,7 +854,7 @@ class RealZapTwinTest(FxTestCase):
     tools = ("gitleaks", "semgrep", "osv-scanner")  # docker: the real one, for ZAP
     cfg = {"setup": "npm init -y >/dev/null", "app": {"up": "node server.js {port}", "health": "/health",
                                                      "start_timeout_sec": 60},
-           "ports": {"base": 25400, "step": 10}}
+           "ports": {"base": 25400, "step": 10}, "sandbox": {"jobs": "box"}}
 
     def setUp(self):
         super().setUp()

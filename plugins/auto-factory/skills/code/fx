@@ -3765,8 +3765,9 @@ def cmd_ctx(ctx, a):
         which = (" --wp %s" % a.wp) if wp else (" --candidate %d" % cand["k"]) if cand else ""
         turn = ("It runs in the clone with that clone's port, database name and id, and takes its turn on a machine other "
                 "jobs use at the same time; exit code 75 with `next: wait` means run the same command again. Every "
-                "other command of the project goes through it too, even one test file or a linter: it runs in the "
-                "job's box, and what it changes in the clone comes back")
+                "other command of the project goes through it too, even one test file or a linter: %s"
+                % ("it runs in the job's box, and what it changes in the clone comes back" if jobs_in_box(ctx) else
+                   "it runs in the clone on this machine, in its place"))
         if wp:
             # A package tests what it owns. The whole suite runs once, on the whole: at integration, through fx checks.
             lines.append("Heavy commands (the tests of the files you own, a build, a browser run): `%s run --job %s%s -- "
@@ -4467,7 +4468,7 @@ def cmd_setup(ctx, a):
         raise FxError("%s has no clones yet: intake names its repositories, then fx repos clones them" % job["id"], code=3)
     filled = local_files_fill(ctx, {"repos": {n: job["repos"][n] for n in names}})
     # The job's box first (decision J4): without a sandbox, nothing of the job runs until the person says how.
-    box = job_box_of(ctx, job, setup=False)
+    box = job_box_of(ctx, job, setup=False, for_setup=True)
     todo = [n for n in names if a.force or not job["repos"][n].get("setup_done")
             or (box and n not in (box.get("setup") or []))]
     if not todo:
@@ -19724,8 +19725,8 @@ def zap_twin(ctx, stack, view, notes=None):
     real = job_real_id(stack)
     tid = "%s-%s" % (stack["id"], ZAP_TWIN)
     repo = view.get("repo") or job_primary(stack)
-    on_host = tid.startswith("_") or jobs_on_host_for_tests() or job_host_waiver(sctx, real) or \
-        not getattr(sctx, "cfg", None)
+    on_host = tid.startswith("_") or jobs_on_host_for_tests() or not jobs_in_box(sctx) or \
+        job_host_waiver(sctx, real) or not getattr(sctx, "cfg", None)
     twin = dict(stack, id=tid, of=real, port=ports_take(sctx, "%s|%s" % (sctx.factory, tid))[0],
                 app_dir=os.path.join(sctx.job_dir(real), ZAP_TWIN))
     twin["repos"] = {n: dict(e) for n, e in stack["repos"].items()}
@@ -21196,13 +21197,18 @@ def doctor_checks(ctx, issue=None, session=True, live=False):
         add("agents kept from reading this machine's key files (advice)", True,
             "run /auto-factory:code init to add %s" % ", ".join(left) if left else "")
         left = [r for r in PROJECT_CMD_DENY if r not in denied]
-        add("agents run the project's commands in the job's box (advice)", True,
+        add("agents run the project's commands through fx run (advice)", True,
             "run /auto-factory:code init to add %d deny rule(s), such as %s" % (len(left), left[0]) if left else "")
+    add("where this factory runs jobs", True, jobs_where_words(ctx))
     if live:
         ok_, why_ = sandbox_state()
-        add("sandbox for merge requests and jobs (advice)", True,
-            "ready (%s)" % SANDBOX_VM if ok_ else "%s; until then a review stops before running a merge request, and "
-                                                  "a job before its setup" % why_)
+        if jobs_in_box(ctx):
+            add("sandbox for merge requests and jobs (advice)", True,
+                "ready (%s)" % SANDBOX_VM if ok_ else "%s; until then a review stops before running a merge request, "
+                                                      "and a job before its setup" % why_)
+        else:
+            add("sandbox VM (advice)", True, "%s: %s" % ("ready (%s)" % SANDBOX_VM if ok_ else "not ready (%s)" % why_,
+                                                       jobs_where_words(ctx)))
         if ok_:
             try:
                 offer = sandbox_size_offer(sandbox_vm_size(sandbox_vm_row()))
@@ -25673,16 +25679,39 @@ def box_factory_paths(ctx):
 BOX_FACTORY_EXCLUDE = ("jobs", "local", ".git", ".claude", "baseline.json")
 
 
-# --- A job's box. Since 3.8 a job's project commands run in a box of its own in the sandbox VM too, for the job's whole
-# life: its setup, the builder's commands (fx run --job), the gate's checks script, e2e, seed.sh, the login and
-# permission-table commands and the app. A dependency's install script there finds no key of this machine, and the
-# box reaches the package registries only during an install (fx setup, fx run --install). A job, a best-of-N
-# candidate and a package each have a block of ports and a stack of their own, so each has its own box. Its record is
-# kept on this machine (<work>/.boxes), not in job.json: a box belongs to the machine it runs on.
+# --- A job's box. From 3.8 to 3.17 a job's project commands ran in a box of its own in the sandbox VM, for the job's
+# whole life: its setup, the builder's commands (fx run --job), the gate's checks script, e2e, seed.sh, the login and
+# permission-table commands and the app. Since 3.18 they run on the factory's machine by default, as before 3.8, and so
+# does a review of a colleague's merge request (decision H1); factory.json "sandbox": {"jobs": "box"} brings the boxes
+# back (jobs_in_box). In a box, a dependency's install script finds no key of this machine, and the box reaches the
+# package registries only during an install (fx setup, fx run --install). A job, a best-of-N candidate and a package
+# each have a block of ports and a stack of their own, so each has its own box. Its record is kept on this machine
+# (<work>/.boxes), not in job.json: a box belongs to the machine it runs on.
 
 JOB_BOX_NEVER_BACK = {".git", ".claude", ".vscode", ".idea", ".devcontainer"}  # what a box may never write here
 JOB_BOX_NEVER_BACK_FILES = {".envrc"}
 JOB_BOX_REST_STAGES = {"needs-info", "approve", "pr", "handed-off"}  # a job waiting for a person: its box stops
+
+
+JOBS_WHERE_HOST = ("this factory runs jobs and reviews on this machine (the default; factory.json \"sandbox\": "
+                   "{\"jobs\": \"box\"} runs them in boxes in the sandbox VM); the sandbox VM is for the full ZAP scan")
+JOBS_WHERE_BOX = ("this factory runs jobs and reviews in boxes in the sandbox VM (factory.json \"sandbox\": {\"jobs\": "
+                  "\"box\"}); without it, they run on this machine")
+
+
+def jobs_where_words(ctx):
+    """How this factory runs jobs, in words, for fx doctor and fx sandbox status."""
+    return JOBS_WHERE_BOX if jobs_in_box(ctx) else JOBS_WHERE_HOST
+
+
+def jobs_in_box(ctx):
+    """Whether jobs and reviews of this factory run their project commands in boxes in the sandbox VM: only when
+    factory.json says "sandbox": {"jobs": "box"} (opt-in, as 3.8 to 3.17 did). By default they run on this machine
+    (decision H1): no box, no stop for a missing sandbox, no waiver and no isolation note."""
+    sctx = ctx._ctx if isinstance(ctx, RepoCtx) else ctx
+    if sctx is None or not getattr(sctx, "cfg", None):
+        return False
+    return str(sctx.c("sandbox.jobs", "host") or "host").strip().lower() == "box"
 
 
 def jobs_on_host_for_tests():
@@ -25973,15 +26002,66 @@ def job_box_recreate(ctx, view):
     return job_box_of(ctx, view)
 
 
-def job_box_of(ctx, view, start=True, setup=True):
+def job_box_retire(ctx, view, vid, for_setup=False):
+    """A job that had a box before its factory ran jobs on this machine (3.18, or sandbox.jobs taken out): its box goes
+    (its clones here were always what counts: the box only had copies) and the job's next step runs here. What the box
+    installed is not here, so the job's setup runs again on this machine: fx setup does it itself (for_setup); any
+    other step stops once and says which command does. Returns None, or raises that FxError."""
+    real = job_real_id(view)
+    with box_lock(ctx, vid):
+        rec = job_box_rec(ctx, vid)
+        if not rec:
+            return None
+        try:
+            box_destroy(rec)  # a VM that is not running keeps it: fx sandbox clean removes it later
+        except (OSError, subprocess.TimeoutExpired, FxError):
+            pass
+        job_box_keep(ctx, vid, None)
+        try:
+            os.remove(box_state_path(ctx, rec["name"], ".files.json"))
+        except OSError:
+            pass
+    if vid == real:
+        job = ctx.load(real)
+        for e in (job.get("repos") or {}).values():
+            if isinstance(e, dict):
+                e["setup_done"] = False
+        ctx.save(job, "its box from before is gone: it runs on this machine, its setup again here")
+        for e in (view.get("repos") or {}).values():  # the caller's copy too (fx setup goes on with it)
+            if isinstance(e, dict):
+                e["setup_done"] = False
+    hint("%s had a box in the sandbox VM; this factory runs jobs on this machine now: the box %s was removed (the "
+         "clones here are the job's files)" % (vid, rec["name"]))
+    suffix = vid[len(real) + 1:] if vid.startswith(real + "-") else ""
+    if for_setup or suffix == ZAP_TWIN:  # the API scan's copy sets its own clone up here (zap_twin_clone)
+        return None
+    if vid == real:
+        cmd = "%s setup %s" % (FX_CMD, shlex.quote(real))
+        how = "run `%s` (it installs on this machine), then this command again" % cmd
+    else:
+        cand = re.fullmatch(r"c(\d+)", suffix)
+        cmd = "%s run --job %s %s -- <the repository's setup>" % (
+            FX_CMD, shlex.quote(real), "--candidate %s" % cand.group(1) if cand else "--wp %s" % shlex.quote(suffix))
+        how = "run the repository's setup in that clone again (`%s`), then this command again" % cmd
+    raise FxError("%s ran in a box in the sandbox VM until now, and this factory runs jobs on this machine: the box was "
+                  "removed, and what its setup installed is not on this machine yet: %s" % (vid, how), code=3,
+                  extra={"next": "setup", "job": real, "command": cmd})
+
+
+def job_box_of(ctx, view, start=True, setup=True, for_setup=False):
     """The box a job's command runs in, or None when it runs on this machine: a review's own view says itself (its
-    sandbox, or none on the reviewer's word), fx's own runs (an id starting with _) and a job the person let run here
-    (fx sandbox host) have none. start: make the box, or start it again; without it, only a running one is returned.
+    sandbox, or none on the reviewer's word), fx's own runs (an id starting with _), every job of a factory without
+    "sandbox": {"jobs": "box"} (jobs_in_box: the default) and a job the person let run here (fx sandbox host) have
+    none. start: make the box, or start it again; without it, only a running one is returned.
     setup: a box new to the job first gets each repository's setup (decision J1)."""
     if "box" in view:
         return view["box"]
     vid = str(view.get("id") or "")
     if not vid or vid.startswith("_") or is_review_job(view) or jobs_on_host_for_tests() or not getattr(ctx, "cfg", None):
+        return None
+    if not jobs_in_box(ctx):
+        if start and os.path.exists(box_state_path(ctx, vid, ".box.json")):
+            return job_box_retire(ctx, view, vid, for_setup)
         return None
     real = job_real_id(view)
     if job_host_waiver(ctx, real):
@@ -26373,8 +26453,9 @@ def job_boxes_rest(ctx, job_id, end=False):
 
 def job_isolation_notes(ctx, job):
     """What of a job did not run in its box, for its pull request: the person's waiver (with their reason), a mobile
-    app's build and a desktop app's real build (decision J5)."""
-    if jobs_on_host_for_tests() or is_review_job(job):
+    app's build and a desktop app's real build (decision J5). Only with boxes (jobs_in_box): by default every command
+    of a job runs on this machine, and its pull request says nothing about it (decision H1)."""
+    if jobs_on_host_for_tests() or is_review_job(job) or not jobs_in_box(ctx):
         return []
     notes = []
     w = job_host_waiver(ctx, job_real_id(job))
@@ -26399,6 +26480,11 @@ def sandbox_host(ctx, a):
     if not ctx or not ctx.cfg or not a.job:
         raise FxError("fx sandbox host --job <job> --reason \"<the person's reason>\" --confirm <code>", code=3)
     job = ctx.load(a.job)
+    if not jobs_in_box(ctx):
+        out({"ok": True, "job": job["id"], "on_host": True,
+             "note": "this factory's jobs run on this machine already (factory.json sandbox.jobs is not \"box\"): "
+                     "nothing to waive"})
+        return
     try:
         failed = json.loads(read(box_state_path(ctx, job["id"], ".failed.json"), "") or "null")
     except ValueError:
@@ -26431,14 +26517,17 @@ def sandbox_restarts_words():
 
 def cmd_sandbox(ctx, a):
     """The machine's sandbox VM: status, install (create and start it), reset (delete and make it again), clean (boxes
-    a crashed review left)."""
+    a crashed review left). Jobs and reviews use it only in box mode (jobs_in_box)."""
     if a.action == "status":
         ok, why = sandbox_state()
         now_f = hashlib.sha256(sandbox_filter(sandbox_allow(ctx)).encode()).hexdigest()[:12]
         older = sorted({rec.get("job") or vid for vid, rec in (job_box_records(ctx) if ctx and ctx.cfg else [])
                         if rec.get("filter") != now_f})
+        boxed = jobs_in_box(ctx)
         res = {"ok": ok, "vm": SANDBOX_VM, "why": why or None, "allow": sandbox_allow(ctx),
-               "next": "go on" if ok else "fx sandbox install"}
+               "jobs": "box" if boxed else "host",
+               "next": "go on" if ok or not boxed else "fx sandbox install"}
+        res["jobs_note"] = jobs_where_words(ctx)
         try:
             row = sandbox_vm_row() if shutil.which("limactl") else None
         except (OSError, subprocess.TimeoutExpired):
@@ -26532,6 +26621,9 @@ def cmd_sandbox(ctx, a):
         if not a.job or not getattr(a, "recreate", False):
             raise FxError("fx sandbox box --job <job> --recreate: the job's box made again, with its setup", code=3)
         job = ctx.load(a.job)
+        if not jobs_in_box(ctx):
+            raise FxError("%s has no box: this factory's jobs run on this machine (factory.json \"sandbox\": "
+                          "{\"jobs\": \"box\"} runs them in boxes in the sandbox VM)" % job["id"], code=3)
         ok, why = sandbox_state()
         if not ok:
             raise NoSandbox(why, code=3)
@@ -26621,18 +26713,23 @@ def review_cannot_run(ctx, job, why, log=None):
     """The one way past the sandbox goes through the person reviewing, and only after fx itself failed to start it."""
     job["sandbox_failed"] = why
     ctx.save(job, "the sandbox did not start")
-    raise FxError("the code cannot run in a sandbox, so this review stops here: %s" % why, code=3, extra={
-        "next": "ask-no-sandbox", "waive": review_waive_code(job, why), "log": log,
-        "then": "%s review sandbox %s --skip --reason \"<the person's reason>\" --confirm <waive>" % (
-            FX_CMD, shlex.quote(job["id"])),
-        "or_on_host": "%s review sandbox %s --host --reason \"<the person's reason>\" --confirm <waive> (runs the merge "
-                      "request's code on this machine, without isolation)" % (FX_CMD, shlex.quote(job["id"]))})
+    extra = {"next": "ask-no-sandbox", "waive": review_waive_code(job, why), "log": log,
+             "then": "%s review sandbox %s --skip --reason \"<the person's reason>\" --confirm <waive>" % (
+                 FX_CMD, shlex.quote(job["id"]))}
+    if jobs_in_box(ctx):  # on this machine (the default) it already ran here: nothing to run here instead
+        extra["or_on_host"] = ("%s review sandbox %s --host --reason \"<the person's reason>\" --confirm <waive> (runs "
+                               "the merge request's code on this machine, without isolation)"
+                               % (FX_CMD, shlex.quote(job["id"])))
+    raise FxError("the code cannot run in a sandbox, so this review stops here: %s" % why, code=3, extra=extra)
 
 
 def review_host_builds(ctx, job, bctx):
     """A mobile app and a desktop app's real build are made and run on this machine (Xcode, Gradle and the emulators,
-    Windows), not in the box: the report and the Jira comment say so. Their API is the box's, on 127.0.0.1."""
+    Windows), not in the box: the report and the Jira comment say so. Their API is the box's, on 127.0.0.1. Only when
+    the review ran in a box: on this machine (the default) everything did."""
     lines = []
+    if not (job.get("sandbox") or {}).get("box"):
+        return
     if mobile_conf(bctx):
         lines.append("Isolation: the mobile app was built and run on the reviewer's machine, not in the sandbox "
                      "(its API ran in the sandbox)")
@@ -27025,6 +27122,8 @@ def review_sandbox(ctx, a):
     on_host = bool(getattr(a, "host", False))
     if on_host:
         review_host_waiver(ctx, job, a)
+    elif not jobs_in_box(ctx):
+        on_host = True  # the default since 3.18 (decision H1): on this machine, as a job's commands, with no waiver
     if review_box_up(ctx, job):
         box = job["sandbox"]
         out({"ok": True, "review": job["id"], "url": box["url"], "commit": box["commit"], "reused": True, "next": "runner"})
@@ -29102,7 +29201,7 @@ def doctor_scripts(ctx, add):
             elif re.search(r"\b(docker\s+(run|pull|build)|pnpm\s+install(?!.*--offline)|npm\s+(ci|install)|composer\s+"
                            r"install|yarn\s+install(?!.*--offline)|pip\s+install)\b", code_):
                 fetch.append("%s:%d %s" % (rel, i, code_.strip()[:60]))
-    boxed = bool(shutil.which("limactl")) and not jobs_on_host_for_tests()  # jobs run in boxes on this machine
+    boxed = bool(shutil.which("limactl")) and not jobs_on_host_for_tests() and jobs_in_box(ctx)  # in boxes here
     add("the factory's scripts that run with no network fetch nothing%s" % ("" if boxed else " (advice)"),
         not fetch or not boxed,
         "a job's checks script, app.up and e2e run in its box with no network (only setup reaches the registries): "
@@ -31692,7 +31791,8 @@ def build_parser():
                    "clone's code); env: its test values")
     s.add_argument("--code", action="store_true", help="check: also that the cited code reads each variable (base)")
     s.set_defaults(fn=cmd_limits)
-    s = sub.add_parser("sandbox", help="the sandbox VM where merge requests and jobs run: status, size (what fx "
+    s = sub.add_parser("sandbox", help="the sandbox VM, where merge requests and jobs run in boxes when factory.json "
+                                       "says \"sandbox\": {\"jobs\": \"box\"} (opt-in): status, size (what fx "
                                        "suggests for it, from what it used), install, reset, clean, host (a job on "
                                        "this machine, on the person's word), box --recreate (one job's box anew)")
     s.add_argument("action", choices=["status", "size", "install", "reset", "clean", "host", "box"])

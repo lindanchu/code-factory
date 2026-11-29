@@ -381,7 +381,7 @@ apply to your factory.
 | Attacks on the running app: SQL injection, XSS and the like | `security.zap_mode: "full"` | Off by default: ZAP writes junk through every form it finds, so `app.up` must give each job a throw-away database. Stops after `security.zap_minutes`. |
 | Pages behind the login | `security.zap_auth` (web login) | Worked out from the code by an agent at `init` (`login.md`), never written by hand: a command that prints a test account's session cookie, a `check` page that must answer 2xx with it, and the account's `role`. The value goes only to the ZAP container, which sends it only to the app's host, and is taken out of its reports. |
 | API routes no page links to | `security.zap_openapi` and `security.zap_api_auth` (API login) | Where the app serves its OpenAPI description, such as `/openapi.json`, and how a client of the API logs in (a token or key), kept apart from the web login. |
-| Web and API scans side by side, each on its own copy of the app | `security.zap_parallel: true` | Off by default (one after the other on the job's app). On: the API scan runs on a second copy of the app with its own database (and its own box in the sandbox), at the same time as the web scan: about half the time, and neither can break the other's login or data. Costs a second stack's memory while ZAP runs, its first setup, and on this machine a second clone of each repository. |
+| Web and API scans side by side, each on its own copy of the app | `security.zap_parallel: true` | Off by default (one after the other on the job's app). On: the API scan runs on a second copy of the app with its own database (and, in box mode, its own box in the sandbox VM), at the same time as the web scan: about half the time, and neither can break the other's login or data. Costs a second stack's memory while ZAP runs, its first setup, and on this machine a second clone of each repository. |
 | Nothing destructive the scan should leave alone | `security.zap_exclude` | Regexes of URLs ZAP never crawls, posts to or attacks, such as an admin action that revokes the API key the API scan uses. What is left out is not scanned, so keep the list short. |
 
 Every scan logs in first and calls each `check` page, and calls it again after the scan. The API login is
@@ -628,16 +628,19 @@ otherwise is listed, one at a time, and changed if you say so.
 A merged merge request can be reviewed too, when a ticket has no open one: it reads the merge
 request's own diff and runs the target branch as it is now, and the report says so.
 
-**The sandbox is not optional, and there is no setting to turn it off.** If it cannot start, because
-the sandbox VM is not there, `app.up` is missing or the app fails to come up, the review stops before
-anything of the merge request runs, and asks you. You can fix it, stop, go on without running the code,
+**The run is not optional, and there is no setting to turn it off.** If the code cannot start, because
+`app.up` is missing or the app fails to come up (or, in box mode, the sandbox VM is not there), the
+review stops before anything of the merge request is judged, and asks you. You can fix it, stop, go on without running the code,
 or run it on this machine without isolation; the last two take your reason in your own words, which is
 then printed on the Jira comment. Neither can be chosen before the sandbox has failed. Every comment says
 what really ran: the commit, the number of calls, each requirement's result, and what was simulated.
 
-**Where the code runs.** A merge request is a colleague's code nobody has reviewed yet, and its install
-scripts (`postinstall`, composer's scripts) run the moment it is set up. So fx runs it in a sandbox it
-enforces itself, not one a setting has to remember:
+**Where the code runs.** By default on this machine (since 3.18), like a job's commands: in the review's
+own clone, its own block of ports and its own stack, deleted when the review ends. A merge request is a
+colleague's code nobody has reviewed yet, and its install scripts (`postinstall`, composer's scripts) run
+the moment it is set up, with this machine's files and network. A factory that wants that code kept
+away from this machine opts into boxes with `"sandbox": {"jobs": "box"}` in factory.json (as fx 3.8 to
+3.17 always did), and fx then runs it in a sandbox it enforces itself:
 
 - One Linux VM per machine, `fx-sandbox` (Lima; `fx sandbox install`, part of `/auto-factory:code
   install`). It mounts nothing of this machine and has its own Docker, never this machine's. It is set
@@ -672,9 +675,10 @@ enforces itself, not one a setting has to remember:
 
 The log stays in `round-<N>/run/` and is never pushed to the jobs store.
 
-**A job runs in a box of its own too (3.8).** Not only a colleague's code: a dependency the builder
-adds, or one already in the project's lockfile, runs its install script the moment it is installed.
-So each job gets its own box in the same VM, for the job's whole life, and everything of the job that
+**Jobs in boxes (opt-in).** By default a job's commands run on this machine, through fx, each job in its
+own clones, ports and stack. With `"sandbox": {"jobs": "box"}` they run in boxes too, as from 3.8 to
+3.17: a dependency the builder adds, or one already in the project's lockfile, runs its install script
+the moment it is installed. So each job gets its own box in the same VM, for the job's whole life, and everything of the job that
 runs the project's code runs there: `fx setup`, the agents' commands (`fx run --job <job> -- <command>`,
 every test, linter or script, not only the heavy ones), the gate's checks script, e2e, `ui/seed.sh`,
 the login and permission-table commands, the app and the browser of the UI check.
@@ -695,16 +699,18 @@ the login and permission-table commands, the app and the browser of the UI check
   Docker, a Node app, then the UI check's Chromium): a box costs about 130 MB at rest and 220 MB while
   Chromium runs; three at once peaked at 1.4 GB of the VM's 6 GB. A project's own build or test suite
   (webpack, a JVM, a large database) adds its own weight on top.
-- **No sandbox on this machine:** the job stops before its setup and asks you: set it up, or let this
+- **No sandbox on this machine (box mode only):** the job stops before its setup and asks you: set it up, or let this
   job run here (`fx sandbox host --job <job> --reason ... --confirm <code>`), once per job; its pull
   request says so, with your reason.
 - A mobile app's build and a desktop app's real Windows build still run on this machine, with their API
   in the box; the pull request says so.
 - `init` adds rules that refuse the agents' bare `npm`, `composer`, `php`, `node`, `pytest`, `make`,
-  `docker`... here, so they go through `fx run --job`. Best effort, like the rules on key files.
+  `docker`... here, so they go through `fx run --job` (in either mode: fx gives each command its place
+  on the machine and its log). Best effort, like the rules on key files.
 - `fx sandbox clean` removes only this factory's boxes that no job or review uses any more.
 
-**What the sandbox does not cover.** The agents themselves run on this machine. `init` writes rules that
+**What the sandbox does not cover.** The agents themselves run on this machine, and so, by default, do
+the project's commands of jobs and reviews. `init` writes rules that
 keep them from reading `~/.aws`, `~/.ssh` and the factory's keys (their Read tool, and shell commands
 such as `cat` that name those paths), but a script an agent writes and runs could still open a file. So
 keep the damage small: give the factory's storage keys only the project's prefix (read-only where they
