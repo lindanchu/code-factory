@@ -161,7 +161,7 @@ class RunAnswersAtOnceTest(GateCase):
 
 class RunInTheBoxTest(FxTestCase):
     """As test_isolation.JobBoxTest: a job's commands run in its box (the limactl stub runs them here)."""
-    cfg = {"setup": "echo setup-ran"}
+    cfg = {"setup": "echo setup-ran", "sandbox": {"jobs": "box"}}  # boxes are opt-in since 3.18
 
     def setUp(self):
         super().setUp()
