@@ -1070,6 +1070,82 @@ def clone_filter_args(ctx, repo=None, url=None):
     return ["--filter=%s" % f] if f and not local else []
 
 
+def is_partial_clone(path):
+    """Whether a clone lacks objects it may download when needed: a promisor remote (newer git notes only that), or
+    extensions.partialclone (older git)."""
+    cfg = git(["config", "--get-regexp", r"^(extensions\.partialclone|remote\..*\.promisor)$"], path, check=False).stdout
+    for line in cfg.splitlines():
+        key, _, value = line.partition(" ")
+        value = value.strip().lower()
+        if value and (key.lower() == "extensions.partialclone" or value in ("true", "yes", "on", "1")):
+            return True
+    return False
+
+
+def partial_fill(ctx, src, repo, ref, have=(), tip_only=False):
+    """Before another clone on this machine fetches ref from the job's clone src (a package's clone, the API scan's copy):
+    the objects that fetch will want and src does not hold, downloaded into src from the repository's URL in
+    factory.json. A job's clone is partial (clone.filter, blob:none): it gets a file's contents only when it needs them.
+    When another clone fetches from it, git serves only what src holds, because upload-pack never downloads on its
+    behalf, so a large base update merged into the job's branch (whose older file versions src never needed) broke that
+    fetch with "could not fetch <sha> from promisor remote" and "bad pack header" (#57). Only what that fetch needs is
+    downloaded, not every file of the whole history (as git backfill would), and with any git that has partial clones.
+    have: commits the other clone already has (those of them src knows bound the walk); tip_only: only ref's own files
+    (a fresh clone checks ref out). Returns None, or why src could not be filled (the fetch then says what it lacks)."""
+    if not is_partial_clone(src):
+        return None  # a full clone holds everything it can serve
+    neg = ["^" + h for h in dict.fromkeys(h for h in have if h)
+           if git(["cat-file", "-e", "%s^{commit}" % h], src, check=False).returncode == 0]
+    try:
+        r = run_sep(["git", "rev-list", "--objects", "--missing=print"] + (["--no-walk"] if tip_only else []) +
+                    [ref] + neg + ["--"], cwd=src, timeout=900)
+    except subprocess.TimeoutExpired:
+        return "listing what the job's clone lacks took over 15 minutes"
+    if r.returncode != 0:
+        return "could not list what the job's clone lacks: %s" % (r.stderr or "").strip()[-300:]
+    missing = [l[1:].strip() for l in (r.stdout or "").splitlines() if l.startswith("?")]
+    if not missing:
+        return None
+    try:
+        url = git_url(ctx, repo)
+    except FxError as e:
+        return "%d file version(s) are missing from the job's clone and no URL to fetch them from: %s" % (len(missing), e)
+    # As git itself fetches what a partial clone lacks: no negotiation, nothing but the objects asked for. No --filter:
+    # with one, git would note the URL as one more promisor remote in the clone's config.
+    try:
+        p = run(["git", "-c", "fetch.negotiationAlgorithm=noop", "fetch", "-q", "--no-tags", "--no-write-fetch-head",
+                 "--recurse-submodules=no", "--stdin", url], cwd=src, check=False, env=baselines_git_env(),
+                input_text="\n".join(missing) + "\n",
+                timeout=int((ctx.rc(repo, "clone_timeout_sec", 1800) if ctx.repos else ctx.c("clone_timeout_sec", 1800))
+                            or 1800))
+    except subprocess.TimeoutExpired:
+        return "downloading %d missing file version(s) from %s timed out" % (len(missing), ctx.url(repo))
+    if p.returncode != 0:
+        return "could not download %d missing file version(s) from %s: %s" % (
+            len(missing), ctx.url(repo), (p.stdout or "").strip()[-300:])
+    return None
+
+
+def fetch_from_job_clone(ctx, dest, src, ref, repo, have=(), source=None, what="this clone"):
+    """git fetch ref into dest from the job's clone src (source: the name or path dest fetches from, src by default),
+    filled first (partial_fill). Raises FxError (exit 3) saying why when the fetch fails."""
+    why = partial_fill(ctx, src, repo, ref, have)
+    p = git(["fetch", "-q", source or src, ref], dest, check=False)
+    if p.returncode != 0:
+        raise FxError("%s could not fetch %s from the job's clone %s: %s%s" % (
+            what, ref, src, (p.stdout or "").strip()[-400:],
+            "\nThe job's clone lacks file versions it would have to send, and fx could not download them: %s. Run "
+            "this again when the repository's remote can be reached" % why if why else ""), code=3)
+    return p
+
+
+def wp_clone_has(p_, branch):
+    """Commits a package's clone has of the job's branch: where it was made or last merged, and what it last fetched."""
+    pc = p_["clone"]
+    return [p_.get("base")] + [git(["rev-parse", "--verify", "-q", r], pc, check=False).stdout.strip()
+                               for r in ("refs/remotes/origin/%s" % branch, "HEAD")]
+
+
 def disk_refusal(ctx):
     """Why another clone would not fit on this disk, or None. Measured against what this project's clones took on this
     machine before, with their dependencies: no size is assumed. fx deletes nothing to make room."""
@@ -4756,6 +4832,26 @@ def gate_void(ctx, job_id, rn, rdir, place, why, also=None, next_step=None):
                   code=3, extra={"void": True, "round": rn, "kept": aside, "next": "gate" if n < 3 else "stop"})
 
 
+def gate_clone_check(ctx, job_id, rn, rdir, place, at_start):
+    """Before a round's result: each clone still on the branch and the commit the round judged (at_start: {repo: (clone,
+    clone_state)} from its start), whatever the project's commands or the scanners did to it. One that was moved is put
+    back, and the round is void, since what it found may be about another commit (#61); one that cannot be put back
+    goes to a human (next: stop)."""
+    for n, (wt, st) in at_start.items():
+        moved, why = clone_put_back(wt, st, files=False)
+        if not moved:
+            continue
+        where = "the job's branch %s" % st[0][len("refs/heads/"):] if st[0] else "a detached HEAD"
+        if why:
+            hint = clone_unwritable_words(wt, why)
+            after = "fx could not put it back: %s%s" % (why, ". " + hint if hint else "")
+        else:
+            after = "fx put it back on that commit"
+        gate_void(ctx, job_id, rn, rdir, place, "%sthe job's clone %s was moved off the commit this round judged (%s on "
+                  "%s) while the gate ran. %s" % ("%s: " % n if n else "", wt, st[1][:12], where, after),
+                  next_step="stop" if why else None)
+
+
 GATE_DRY_STAGES = ("build", "review", "approve", "pr")
 
 
@@ -4909,6 +5005,7 @@ def gate_round_repos(ctx, job, a, place):
         job_base_from_remote(ctx, job, n)
     views = {n: repo_view(ctx, job, n) for n in change}
     heads = {n: git(["rev-parse", "HEAD"], views[n]["worktree"]).stdout.strip() for n in change}
+    at_start = {n: (views[n]["worktree"], clone_state(views[n]["worktree"])) for n in change}  # gate_clone_check
     head = ",".join("%s:%s" % (n, heads[n]) for n in change)  # the commits this round judges, one per repository
     work = gate_work(ctx, job)  # and what else the builder left for it
     job["round"] += 1
@@ -5152,6 +5249,8 @@ def gate_round_repos(ctx, job, a, place):
                                        if urls.get(n) else None)
             except ScannerLogin as e:
                 gate_void(ctx, job["id"], rn, rdir, place, "%s%s" % (label(n), e), next_step="login")
+            except CloneMoved as e:
+                gate_void(ctx, job["id"], rn, rdir, place, "%s%s" % (label(n), e), next_step=e.extra.get("next"))
             for f_ in secs[n]["findings"]:
                 f_["repo"] = n
         sec = security_merge(secs, True)
@@ -5185,6 +5284,7 @@ def gate_round_repos(ctx, job, a, place):
                                 "unpushed history, not just the latest commit: `git reset --soft %s`, take them out, "
                                 "commit again" % (label(n), len(s_["blocking"]), rn, unpushed_base(views[n])[:12]))
 
+    gate_clone_check(ctx, job["id"], rn, rdir, place, at_start)
     # The checks scripts run the project's code, which could reach them too, and the scanners came after it.
     changed = factory_dirty(ctx, job, root=getattr(ctx, "_frozen", None)) or \
         factory_changed_since(ctx, settings_at, job)
@@ -5441,6 +5541,7 @@ def gate_round_one(ctx, job, a, place):
     allowed = job_override(ctx, job, keep=True, at=settings_at or None)  # as committed: checked just above, like the settings
     job_base_from_remote(ctx, job)
     head = git(["rev-parse", "HEAD"], wt).stdout.strip()  # the commit this round judges
+    at_start = {"": (wt, clone_state(wt))}  # gate_clone_check
     work = gate_work(ctx, job)  # and what else the builder left for it
     job["round"] += 1
     rn = job["round"]
@@ -5627,6 +5728,8 @@ def gate_round_one(ctx, job, a, place):
                                scope=scope_, gate=True)
         except ScannerLogin as e:
             gate_void(ctx, job["id"], rn, rdir, place, str(e), next_step="login")
+        except CloneMoved as e:
+            gate_void(ctx, job["id"], rn, rdir, place, str(e), next_step=e.extra.get("next"))
         write_atomic(os.path.join(rdir, "security.md"), security_markdown(sec))
         job["zap_scoped"] = {"-": sec["zap_scoped"]} if sec.get("zap_scoped") else {}
         job["security_skipped"] = sec["skipped"]
@@ -5650,6 +5753,7 @@ def gate_round_one(ctx, job, a, place):
                             "unpushed history, not just the latest commit: `git reset --soft %s`, take them out, "
                             "commit again" % (len(leaks), rn, unpushed_base(job)[:12]))
 
+    gate_clone_check(ctx, job["id"], rn, rdir, place, at_start)
     # checks.sh runs the project's code, which could reach them too, and the scanners came after it.
     changed = factory_dirty(ctx, job, root=getattr(ctx, "_frozen", None)) or \
         factory_changed_since(ctx, settings_at, job)
@@ -8272,9 +8376,11 @@ def wp_open_clone(ctx, job, pid):
     """The package's own clone of its repository, on its own branch, with everything already merged into the job's
     branch there."""
     p_ = job["split"]["packages"][pid]
-    e = job["repos"][p_.get("repo") or job_primary(job)]
+    repo = p_.get("repo") or job_primary(job)
+    e = job["repos"][repo]
     if os.path.isdir(p_["clone"]):
-        git(["fetch", "-q", "origin", e["branch"]], p_["clone"])
+        fetch_from_job_clone(ctx, p_["clone"], e["worktree"], e["branch"], repo, have=wp_clone_has(p_, e["branch"]),
+                             source="origin", what="package %s's clone" % pid)
         if git_job(["merge", "--no-edit", "-q", "FETCH_HEAD"], p_["clone"], check=False).returncode != 0:
             git_job(["merge", "--abort"], p_["clone"], check=False)
             raise FxError("package %s's clone cannot take the latest merged code; its unmerged work conflicts" % pid,
@@ -8282,6 +8388,7 @@ def wp_open_clone(ctx, job, pid):
     else:
         if os.path.exists(p_["clone"]):
             shutil.rmtree(p_["clone"], ignore_errors=True)
+        partial_fill(ctx, e["worktree"], repo, e["branch"], tip_only=True)  # what the checkout below reads
         run(["git", "clone", "-q", e["worktree"], p_["clone"]], check=True)
         git(["checkout", "-q", "-b", p_["branch"], "origin/%s" % e["branch"]], p_["clone"])
         copy_local_files(ctx, p_["clone"], p_.get("repo"))
@@ -8383,7 +8490,8 @@ def wp_integrate(ctx, job, pid):
         problems.append("uncommitted work in your clone: commit it (%s)" % ", ".join(
             (tracked.splitlines() + untracked)[:5]))
     # What merging this package would change in the job's branch (other packages' merged work excluded).
-    git(["fetch", "-q", "origin", e["branch"]], pc)
+    fetch_from_job_clone(ctx, pc, e["worktree"], e["branch"], repo, have=wp_clone_has(p_, e["branch"]), source="origin",
+                         what="package %s's clone" % pid)
     changed = git(["diff", "--name-only", "FETCH_HEAD...HEAD"], pc).stdout.split()
     pkgs = {k: v for k, v in job["split"]["packages"].items() if (v.get("repo") or repo) == repo}
     for f in changed:
@@ -19293,7 +19401,11 @@ GITLEAKS_TIMEOUT_SEC, SEMGREP_TIMEOUT_SEC, OSV_TIMEOUT_SEC = 600, 1800, 900
 BLOCK_SEVERITY = "medium"  # security.block_severity when the factory sets none
 REQUIRED_SCANNERS = ["gitleaks", "osv", "semgrep"]  # security.required when the factory sets none
 SEMGREP_RULES = ["p/default", "p/owasp-top-ten", "p/cwe-top-25", "p/phpcs-security-audit", "p/kubernetes"]
-SEMGREP_EXCLUDE = ["node_modules", "vendor", "dist", "build", "*.min.js", "*.bundle.js"]  # security.semgrep_exclude
+# Package managers' caches a container or a setup may leave in a clone (.pnpm-store of pnpm in Docker, #61): other
+# people's packages, like node_modules.
+PM_CACHE_DIRS = [".pnpm-store", ".npm", ".yarn-cache", ".yarn/cache", ".bun/install/cache", ".composer/cache"]
+# security.semgrep_exclude
+SEMGREP_EXCLUDE = ["node_modules", "vendor", "dist", "build", "*.min.js", "*.bundle.js"] + PM_CACHE_DIRS
 
 
 def sev_from_cvss(v):
@@ -19523,7 +19635,9 @@ def semgrep_excludes(ctx):
     """What semgrep skips. fx's own list, kept in the factory repository: --x-ignore-semgrepignore-files keeps the builder's
     .semgrepignore out, and semgrep's built-in list goes with it."""
     skip = ctx.c("security.semgrep_exclude")
-    return SEMGREP_EXCLUDE if skip is None else [skip] if isinstance(skip, str) else list(skip)
+    skip = SEMGREP_EXCLUDE if skip is None else [skip] if isinstance(skip, str) else list(skip)
+    # A package manager's cache is never the project's code, whatever an older factory.json lists (#61).
+    return skip + [d for d in PM_CACHE_DIRS if d not in skip]
 
 
 def semgrep_skips(path, patterns):
@@ -19613,11 +19727,120 @@ def scanner_probes(ctx, tree):
     return rows
 
 
+class CloneMoved(FxError):
+    """A scanner moved the job's clone off the commit the round judges, or git could not change the clone's files for it
+    (#61). Nothing about the job's code: the gate sets the round aside (void), and a human hears why when the clone could
+    not be put back or will fail the same way again (next: stop)."""
+
+    def __init__(self, why, next_step=None):
+        FxError.__init__(self, why, code=3, extra=dict({"clone_moved": True}, **({"next": next_step} if next_step else {})))
+
+
+def clone_state(wt):
+    """(the branch HEAD is on, "" when detached; the commit; the tracked files' changes)."""
+    on = git(["symbolic-ref", "-q", "HEAD"], wt, check=False).stdout.strip()
+    head = git(["rev-parse", "--verify", "-q", "HEAD"], wt, check=False).stdout.strip()
+    tracked = git(["status", "--porcelain", "--untracked-files=no"], wt, check=False).stdout
+    return on, head, tracked
+
+
+def clone_put_back(wt, before, files=True):
+    """The clone back where before (clone_state) had it, when something moved its branch or HEAD: the branch to its
+    commit and HEAD onto it, the files with them. files: the tracked files must be as they were too; when nothing was
+    uncommitted then, whatever differs now is not the job's and goes (reset --hard), else uncommitted changes are carried
+    over or nothing is done. Returns (whether it had moved, why it could not be put back or None)."""
+    on, head, tracked = before
+    now = clone_state(wt)
+    if not head or (now[:2] == (on, head) and (not files or now[2] == tracked)):
+        return False, None
+    hard = files and not tracked.strip()
+    said = []
+
+    def step(args):
+        p = git_job(["-c", "advice.detachedHead=false"] + args, wt, check=False)
+        if p.returncode != 0:
+            said.append((p.stdout or "").strip())
+    if on and now[0] == on:  # the branch itself was moved (semgrep's git reset --hard to the merge base)
+        step(["reset", "-q", "--hard" if hard else "--keep", head])
+    elif on:
+        step(["update-ref", "-m", "fx: the job's branch back on the commit the gate judges", on, head])
+        step(["checkout", "-q"] + (["-f"] if hard else []) + [on[len("refs/heads/"):], "--"])
+    else:
+        step(["checkout", "-q"] + (["-f"] if hard else []) + ["--detach", head, "--"])
+    after = clone_state(wt)
+    if after[:2] == (on, head) and (not files or after[2] == tracked):
+        return True, None
+    return True, "\n".join(x for x in said if x)[-600:].rstrip(". \n") or "it is %s at %s%s" % (
+        "on %s" % after[0][len("refs/heads/"):] if after[0] else "detached", after[1][:12],
+        ", with tracked files changed" if files and after[2] != tracked else "")
+
+
+# git's own words for a file of the work tree it could not change (not semgrep's, which has its own folders).
+GIT_CANNOT_WRITE_RE = re.compile(r"(?:unable to unlink(?: old)?|unable to create file|cannot create directory at) '?([^':\n]+)")
+
+
+def clone_unwritable_words(wt, text):
+    """What to do when git could not change a file of the clone (text: what git said), or None."""
+    m = GIT_CANNOT_WRITE_RE.search(text or "")
+    if not m:
+        return None
+    path = m.group(1).strip()
+    top = (path[2:] if path.startswith("./") else path).split("/")[0] or path
+    return ("git could not change %s in the clone: that folder is not this user's to write, most likely made by a container "
+            "running as root (a package manager's cache such as .pnpm-store). Give it back to this user (sudo chown -R "
+            "\"$(id -un)\" %s) or delete it, and keep that cache out of the clone (outside the project's folder, or in "
+            ".gitignore)" % (m.group(1).strip(), shlex.quote(os.path.join(wt, top))))
+
+
 def scan_semgrep(ctx, job, mb, rdir, notes=None):
+    """scan_semgrep_run with the job's clone kept on its commit. For a baseline (mb) semgrep checks the merge base out in the
+    clone itself: git reset --hard to it when the clone is clean, back to the commit after. One that failed part way
+    (git could not unlink files in a folder owned by root) left the job's branch on the base, and the next gate saw the
+    job's own work as hundreds of uncommitted and untracked files (#61). Whatever happens, the clone is put back on the
+    branch and commit it was on, and checked; when it had moved, or git could not change its files, what semgrep said is
+    not about the job's code: CloneMoved, which the gate makes a void round."""
+    wt = job["worktree"]
+    before = clone_state(wt) if mb else None
+    said, late = [], None
+    try:
+        res = scan_semgrep_run(ctx, job, mb, rdir, notes, said)
+    except subprocess.TimeoutExpired as e:  # semgrep was killed, and its own way back with it
+        res, late = (None, "no result within %s seconds" % e.timeout), e
+    except BaseException:
+        if before:
+            clone_put_back(wt, before)
+        raise
+    if not before:
+        return res
+    # The files count too once semgrep failed or HEAD moved: a running app that writes a tracked file during a scan that
+    # went well is no reason to set the round aside.
+    moved, why = clone_put_back(wt, before, files=bool(res[1]) or clone_state(wt)[:2] != before[:2])
+    unwritable = clone_unwritable_words(wt, "\n".join(said) + "\n" + (why or "")) if (moved or res[1]) else None
+    if moved or unwritable:
+        branch = before[0][len("refs/heads/"):] or "a detached HEAD"
+        if not moved:
+            text = "semgrep failed in the job's clone %s because git could not change its files" % wt
+        elif why:
+            text = ("semgrep's baseline checkout moved the job's clone %s off the commit %s (%s), and fx could not put it "
+                    "back: %s. Put it back by hand once that is fixed: git -C %s checkout -f %s && git -C %s reset --hard "
+                    "%s" % (wt, before[1][:12], branch, why, shlex.quote(wt), shlex.quote(before[0][len("refs/heads/"):])
+                            if before[0] else before[1], shlex.quote(wt), before[1]))
+        else:
+            text = ("semgrep's baseline checkout left the job's clone %s off the commit %s (%s); fx put the clone back on "
+                    "it, but semgrep's result does not count" % (wt, before[1][:12], branch))
+        raise CloneMoved(text + (". " + unwritable if unwritable else ""),
+                         next_step="stop" if why or unwritable else None)
+    if late:
+        raise late
+    return res
+
+
+def scan_semgrep_run(ctx, job, mb, rdir, notes=None, said=None):
     """semgrep on what the job changed (without mb, on the whole tree). nosemgrep/nosem comments never hide a finding
     (--disable-nosem), and the clone's .semgrepignore files are ignored where this semgrep allows it (else a note
-    says they applied)."""
+    says they applied). said: what each run that failed printed, for scan_semgrep."""
     notes = notes if notes is not None else []
+    said = said if said is not None else []
     wt = job["worktree"]
     rules, registry = semgrep_rule_args(ctx, wt, notes)
     skip = semgrep_excludes(ctx)
@@ -19649,6 +19872,7 @@ def scan_semgrep(ctx, job, mb, rdir, notes=None):
         data = first_json(r.stdout)
         why = semgrep_failure(r, data, registry)
         if why:
+            said.append((r.stderr or "")[-4000:] + "\n" + str(why))
             return None, "semgrep failed (exit %s): %s" % (r.returncode, str(why)[:300])
         partial = sorted({e.get("path") for e in data.get("errors", []) if e.get("path")})
         if partial:
@@ -21352,7 +21576,9 @@ def zap_twin_clone(ctx, name, wt):
     if not os.path.isdir(os.path.join(dest, ".git")):
         shutil.rmtree(dest, ignore_errors=True)
         run(["git", "clone", "-q", "--no-checkout", wt, dest], check=True)
-    git(["fetch", "-q", wt, head], dest)
+    have = git(["rev-parse", "--verify", "-q", "HEAD"], dest, check=False).stdout.strip()
+    fetch_from_job_clone(ctx, dest, wt, head, name if name in ctx.repo_names() else None, have=[have],
+                         what="the API scan's copy of the app")
     git(["-c", "advice.detachedHead=false", "checkout", "-q", "-f", "--detach", head], dest)
     mark = os.path.join(dest, ".git", "fx-zapapi-setup")
     if (read(mark, "") or "").strip() != head:

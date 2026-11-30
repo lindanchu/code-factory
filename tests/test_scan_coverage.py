@@ -177,7 +177,8 @@ class SemgrepLooksAtTheProjectTest(CoverageCase):
         self.set_security(semgrep_exclude=["third_party"])
         self.gate_with()
         argv = self.f.calls("semgrep")[-1]["argv"]
-        self.assertEqual([argv[i + 1] for i, a in enumerate(argv) if a == "--exclude"], ["third_party"])
+        # package managers' caches are skipped whatever the list says (#61)
+        self.assertEqual([argv[i + 1] for i, a in enumerate(argv) if a == "--exclude"], ["third_party"] + fx.PM_CACHE_DIRS)
 
     def test_vendored_code_does_not_block(self):
         for path in ("vendor/a/b.py", "node_modules/x/a.js", "web/dist/app.js", "public/app.min.js"):
