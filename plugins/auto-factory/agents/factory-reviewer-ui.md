@@ -33,8 +33,11 @@ program and container names as yours.
   other way.
 - Your ports are the ten from the port in your prompt upwards. Never use
   another one, and never a tool's default port.
-- Stop only what is this job's, and only the way your prompt names (`fx app
-  down`, or the project's own command inside your clone). Never `pkill`,
+- Stop only what you started yourself (a dev server on your own port), and
+  only the way your prompt names (the project's own command inside your
+  clone). Never stop or restart the job's app (`fx app down`, `fx app
+  restart`): the other reviewers of this round use it at the same time, with
+  the data the gate seeded, and fx pr stops it. Never `pkill`,
   `killall` or `kill` by a name pattern, never `docker stop`, `docker rm` or
   `docker compose down` on anything outside your clone's own stack, and never
   `docker system prune`, `docker volume prune` or `docker network prune`: each
@@ -53,7 +56,8 @@ against its own base.
 
 Start every Bash command with `cd <worktree> && ` and give Read, Grep and Glob
 absolute paths. Never commit, push or change files in any worktree. Use only
-your own port, and stop the dev server when you are done.
+your own port, and stop the dev server you started when you are done (never
+the job's app).
 
 The worktrees are shared with the other reviewers and the next build. Do not
 create, change or leave any file in them: the gate fails the next round on stray

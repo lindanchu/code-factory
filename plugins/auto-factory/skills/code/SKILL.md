@@ -177,7 +177,8 @@ them to create a separate repository for the factory (for example
     `ask: …` → ask the user in plain words, then spawn it again with the answer.
     `limits: …` → a limit of the app stopped the scan: **/auto-factory:code limits**. When it
     saved to the factory, commit `factory.json` and the knowledge it described, and push.
-    Then `fx app down <job>` and run the step that stopped again. A job whose `login.json`
+    Then `fx app down <job>` (in a review round only when no reviewer runs any more, see
+    **Review**) and run the step that stopped again. A job whose `login.json`
     was saved for itself keeps it until its pull requests are merged (**Learn**).
   - exit code 6 with `retry_agent`: that agent's result file is missing or
     malformed. If the agent is still running, wait for it. Otherwise spawn it
@@ -1412,7 +1413,11 @@ ask`: it goes into the design first).
    repositories change, `fit` is among them (`factory-fit-checker`): it reads all
    the branches together, checks that they work with each other and keep the
    shared contract, and that nothing of the issue fell between them, and writes
-   `review-fit.md` with a verdict like the others.
+   `review-fit.md` with a verdict like the others. They share the job's app the
+   gate started, with the data it seeded: never stop or restart it during the
+   round. `fx app down|restart <job>` is refused (exit code 3, `used_by`) while a
+   reviewer of the round has no review file yet; `--force` only when none of
+   them runs any more. fx pr stops the app.
 2. When they have all finished, `python3 ${CLAUDE_SKILL_DIR}/fx verdicts <job>`.
    Exit code 6 with `retry_agent: security`: `review-security.md` says CHANGES
    but lists no numbered `N. [blocking]` finding, so nothing could verify it.

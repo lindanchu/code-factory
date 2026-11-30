@@ -3087,12 +3087,35 @@ def login_stack(ctx, a):
                  "down --selftest --repo %s" % (n, n)})
 
 
+def app_holders(ctx, job):
+    """The agents of the open review round that still use the job's app: the reviewers run side by side on the one app
+    the gate started, with the data it seeded. A reviewer holds it until its review file is there, the security
+    verifier until verify-security.md is. [] outside a review round."""
+    if job.get("stage") != "review":
+        return []
+    rdir = os.path.join(ctx.job_dir(job["id"]), "round-%d" % (job.get("round") or 0))
+    held = [r for r in job.get("reviewers") or [] if first_line(os.path.join(rdir, "review-%s.md" % r)) is None]
+    if (job.get("reviews") or {}).get("security") == "verifying" and \
+            first_line(os.path.join(rdir, "verify-security.md")) is None:
+        held.append("verifier")
+    return held
+
+
 def cmd_app(ctx, a):
     if getattr(a, "selftest", False):
         return login_stack(ctx, a)
     if not a.job:
         raise FxError("name the job (or --selftest --repo <name> for the base branch's app, without a job)", code=3)
     job = ctx.load(a.job)
+    held = app_holders(ctx, job) if a.action in ("down", "restart") and not getattr(a, "force", False) else []
+    if held:
+        # One reviewer stopping it took it from the others, and fx app up then started it again on a fresh database
+        # without the seeded data. The round's app stops at fx pr, and the next gate starts it again.
+        raise FxError("the app of %s is shared by the reviewers of round %s, and %s %s not written %s review yet: it "
+                      "stays up. Leave it running; fx pr stops it. Only when none of them runs any more: fx app %s %s "
+                      "--force" % (job["id"], job.get("round"), ", ".join(held), "has" if len(held) == 1 else "have",
+                                   "its" if len(held) == 1 else "their", a.action, job["id"]),
+                      code=3, extra={"used_by": held, "next": "leave the app running"})
     if a.action == "up":
         r = app_start(ctx, job)
     elif a.action == "down":
@@ -3908,10 +3931,9 @@ def cmd_ctx(ctx, a):
             "; ".join(job["security_skipped"])))
     if apps and agent in CTX_APP_AGENTS and not cand and not wp and several:
         lines.append("Running apps: `%s app up %s` starts the job's apps (%s) in that order, or reuses them, each on "
-                     "its own port (the app URLs above) with its own database, and prints their URLs; `%s app restart "
-                     "%s` after code changes; logs in %s" % (
-                         FX_CMD, job["id"], ", ".join(apps), FX_CMD, job["id"],
-                         ", ".join(os.path.join(jd, "app-%s.log" % n) for n in apps)))
+                     "its own port (the app URLs above) with its own database, and prints their URLs; %s; logs in %s"
+                     % (FX_CMD, job["id"], ", ".join(apps), app_keep_words(agent, job),
+                        ", ".join(os.path.join(jd, "app-%s.log" % n) for n in apps)))
         accs = []
         for n in apps:
             acc = re.sub(r"^factory/", "", ctx.rc(n, "app.accounts_file") or "")
@@ -3925,8 +3947,8 @@ def cmd_ctx(ctx, a):
             lines.append("Test accounts (one per role): %s" % ", ".join(accs))
     elif apps and agent in CTX_APP_AGENTS and not cand and not wp:
         lines.append("Running app: `%s app up %s` starts it (or reuses it) with its own port and database and "
-                     "prints the URL; `%s app restart %s` after code changes; logs in %s" % (
-                         FX_CMD, job["id"], FX_CMD, job["id"], os.path.join(jd, "app.log")))
+                     "prints the URL; %s; logs in %s" % (
+                         FX_CMD, job["id"], app_keep_words(agent, job), os.path.join(jd, "app.log")))
         acc = re.sub(r"^factory/", "", rctx.c("app.accounts_file") or "")
         for rel in [acc] if acc else [os.path.relpath(os.path.join(repo_knowledge_dir(rctx), "environment.md"),
                                                       ctx.factory), "knowledge/environment.md"]:
@@ -12685,7 +12707,12 @@ def cmd_logic(ctx, a):
             lines.append("Split only: logic/%s is over the limit. Replace it with sub-features (keep every rule, citation "
                          "and test; same format), delete it, and point every link to it at the new files." % a.split)
         model = clamp_model(ctx.c("models.logic_writer", "opus"), floor_model(ctx))
-        pfile, short = prompt_by_file(init_prompts_dir(ctx), "logic-writer-%s" % a.module,
+        # A split's prompt is the file's own: two files of one module split side by side each keep theirs. A module
+        # slug has no dot, so logic-writer-<module>.split-<feature> is never another module's logic-writer-<module>.
+        name = "logic-writer-%s" % a.module
+        if a.split:
+            name += ".split-%s" % re.sub(r"\.md$", "", a.split.split("/", 1)[1])
+        pfile, short = prompt_by_file(init_prompts_dir(ctx), name,
                                       "%s\n\nTask: %s" % ("\n".join(lines), (
                                           ("Shorten %s." if a.split.endswith("/README.md") else
                                            "Split %s into sub-features.") % a.split if a.split else
@@ -24727,22 +24754,45 @@ def jobs_folder_files(ctx, cfg, name):
     return files, sorted(skipped, key=lambda x: x["path"])
 
 
+# The fields of job.json whose value fx itself writes as a git hash, a digest, an id or a list of `<repo>:<hash>`.
+# gitleaks' generic-api-key rule takes any long hex value after a word such as secret, token, key, auth or api for a key:
+# so secret_reset_to (a commit), gate_rounds' inputs and commit when a repository is called api-... ("api-c2p:<sha256>"),
+# and logic_base, whose file names (user-password.md, token-refresh.md) map to git hashes.
+JOBS_SCAN_HASH_KEYS = frozenset((
+    "accepted", "account_id", "agent_id", "allowed", "assignee", "base", "baselines_start", "builder_agent_id",
+    "checks_passed_at", "commit", "commits", "confirm", "edits_seen", "env", "files", "fingerprint", "fp", "hash",
+    "head", "images", "inputs", "lanes", "local", "merge_base", "pushed_head", "script", "secret_reset_to", "session",
+    "settings", "sum", "work", "zap"))
+# Objects whose every value is such a hash: logic_base (a logic file's git hash), checks_runs' env_marks and parts.
+JOBS_SCAN_HASH_MAPS = frozenset(("logic_base", "env_marks", "parts"))
+# A hash as fx writes one: lower-case hex, a uuid, or `<repo>:<hash>` pairs joined by commas (None when one had none).
+JOBS_SCAN_HASH_RE = re.compile(r"(?:(?:[a-z][a-z0-9-]{0,30}:)?(?:[0-9a-f]{7,64}|None)(?:,(?=.)|$))+"
+                               r"|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+JOBS_SCAN_HASH_MARK = "fx-hash"  # what gitleaks reads in place of one: short, and nothing a rule looks for
+
+
 def jobs_scan_copy(data):
-    """job.json as gitleaks should read it. logic_base pairs file names such as api-key-rotation.md with git hashes,
-    which it always takes for a key, so it goes when that is all it holds. Without job.json there is nothing to restore."""
+    """job.json as gitleaks should read it: each hash fx wrote into a field of its own (JOBS_SCAN_HASH_KEYS at any
+    depth, the values of JOBS_SCAN_HASH_MAPS) reads as JOBS_SCAN_HASH_MARK, and a logic_base of file names and hashes
+    alone is left out. Only a bare hash in a field fx knows: a token in notes or a summary, in a field fx does not
+    know, or next to other text in one it knows, is scanned as it is. Only the scan reads this copy: what goes to S3
+    is job.json as it is. Without job.json there is nothing to restore."""
     job = json.loads(data.decode("utf-8", "surrogateescape"))
 
-    def only_names(holder):
-        base = holder.get("logic_base") if isinstance(holder, dict) else None
-        if isinstance(base, dict) and all(re.fullmatch(r"[\w./-]+\.md", k) and (v is None or re.fullmatch(
-                r"[0-9a-f]{40}", str(v))) for k, v in base.items()):
-            holder = dict(holder)
-            del holder["logic_base"]
-        return holder
-    job = only_names(job)
-    if isinstance(job, dict) and isinstance(job.get("repos"), dict):  # each repository keeps its own
-        job = dict(job, repos={n: only_names(e) for n, e in job["repos"].items()})
-    return json.dumps(job, ensure_ascii=False, indent=2).encode("utf-8", "backslashreplace")
+    def own(v):
+        return isinstance(v, str) and JOBS_SCAN_HASH_RE.fullmatch(v) is not None
+
+    def names_only(k, v):  # logic_base of file names and hashes alone goes, its names with it, as it always did
+        return k == "logic_base" and isinstance(v, dict) and all(
+            re.fullmatch(r"[\w./-]+\.md", n) and (h is None or own(h)) for n, h in v.items())
+
+    def mask(o, key=None, in_map=False):
+        if isinstance(o, dict):
+            return {k: mask(v, k, key in JOBS_SCAN_HASH_MAPS) for k, v in o.items() if not names_only(k, v)}
+        if isinstance(o, list):
+            return [mask(v, key, in_map) for v in o]
+        return JOBS_SCAN_HASH_MARK if (in_map or key in JOBS_SCAN_HASH_KEYS) and own(o) else o
+    return json.dumps(mask(job), ensure_ascii=False, indent=2).encode("utf-8", "backslashreplace")
 
 
 def jobs_unpack(name, data, budget):
@@ -25137,6 +25187,11 @@ def jobs_push_one(ctx, cfg, name, stores, dry_run=False):
             scanned = dict(blobs, **{"job.json": jobs_scan_copy(blobs["job.json"])})
         except (KeyError, ValueError):
             raise FxError("%s: job.json cannot be read, and without it the job cannot be restored" % name, code=3)
+    elif name.startswith(REVIEW_DIR + "/") and "job.json" in blobs:  # a review's job.json holds the same hashes
+        try:
+            scanned = dict(blobs, **{"job.json": jobs_scan_copy(blobs["job.json"])})
+        except ValueError:
+            pass  # scanned as it is
     leaks = jobs_secret_scan(ctx, scanned)
     if "job.json" in leaks:
         raise FxError("%s: job.json has what looks like a secret (%s), and without it the job cannot be restored: nothing "
@@ -31048,6 +31103,15 @@ def code_roots(ctx, code):
 CTX_APP_AGENTS = ("builder", "ux", "ui", "code", "security", "verifier", "approver")
 
 
+def app_keep_words(agent, job):
+    """What the prompt says of stopping the job's app: the builder restarts it after its changes; every other agent
+    shares it with the reviewers of the round, which run side by side on it and on the data the gate seeded."""
+    if agent == "builder":
+        return "`%s app restart %s` after code changes" % (FX_CMD, job["id"])
+    return ("the other agents of this round use the same app at the same time: never stop or restart it (no `%s app "
+            "down` or `restart`, fx refuses while one of them still reviews); fx pr stops it" % FX_CMD)
+
+
 def ctx_repo_lines(ctx, job, agent, cand, wp):
     """The repos block of a prompt for a job of several repositories: each one's role, clone, branch, base, checks script
     and app URL. A best-of-N candidate sees its own clones, a package builder its package's."""
@@ -34081,6 +34145,9 @@ def build_parser():
     s.add_argument("--selftest", action="store_true",
                    help="no job: the base branch's app of --repo (and the apps it needs), to try a way to log in")
     s.add_argument("--repo", dest="repo_name", metavar="NAME", help="with --selftest: the repository whose app")
+    s.add_argument("--force", action="store_true",
+                   help="down/restart while the reviewers of the round have not all written their review: only when "
+                        "none of them runs any more")
     s.set_defaults(fn=cmd_app)
 
     s = sub.add_parser("candidates", help="best-of-N: create one worktree per candidate builder")
