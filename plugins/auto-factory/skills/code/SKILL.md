@@ -919,9 +919,14 @@ several. fx keeps them out of each other's way, and you only follow what it prin
 - **Room.** Steps that install, test, scan or start the app first take a place on the
   machine. The machine's size is read when it is needed, and what a step uses is
   measured as it runs, so nothing here is a number set for one machine. A step that
-  does not fit waits in a line, first come first served, and starts by itself. On a
-  machine that only fits one gate, gates run one after another while intake, spec,
-  builders and reviews of other jobs go on. A gate takes its room in two phases: the
+  does not fit waits in a line, first come first served, and starts by itself. No rule
+  keeps gates one at a time: another starts whenever its measured need fits the free
+  room, and one that waits says which room is short and by how much. On a machine that
+  only fits one gate, gates run one after another while intake, spec, builders and
+  reviews of other jobs go on. A job's containers count for its step by the compose
+  project fx names its stack, its block of ports, or its folders; what a step used is
+  kept per makeup (jobs on this machine or in boxes, a gate with or without ZAP), so
+  figures from another makeup do not hold it back. A gate takes its room in two phases: the
   checks script, then the app with e2e, the UI check and the scanners. Each phase is
   measured on its own and gives its room back when it ends, so another job's checks
   can run while a gate scans; the second phase keeps the gate's place in the line.
