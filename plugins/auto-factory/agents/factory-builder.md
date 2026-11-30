@@ -168,7 +168,12 @@ packages of `plan.md` at the same time, each in its own clone. You:
   checks script: every package running it is the same hour spent several
   times, on code that is not joined yet. It runs once for the whole job, when
   every package is merged, and fx does not run it for a package. Say in your
-  report which tests you ran;
+  report which tests you ran. When no supported way runs one test (the
+  program is not where `fx run` runs it, and `fx checks --wp --only` says the
+  script has no stages), that is not a reason to stop: finish the package and
+  end with `STATUS: READY`, saying "tests not run" and why (fx's answer) in the
+  report. The integrator's whole `fx checks` runs them. Never `STATUS:
+  BLOCKED` for it;
 - write only your report file (named in your prompt), not `build.md`,
   `questions.md` or the job's `logic/`;
 - stop instead of working around a gap: if you need a file you do not own, or
@@ -291,7 +296,8 @@ where the spec asks for them.
      so), say so in the report, run the whole `fx checks` sparingly with your
      fixes batched per run (read every failure of a run before the next), and
      report test-first as not observed. A package of a split build cannot run
-     the whole script: say so, and leave the run to the integrator.
+     the whole script: say so, leave the run to the integrator, and report
+     `STATUS: READY` with "tests not run" (not `BLOCKED`).
    - When a test fails, run that test (or its file) alone, with the test
      runner's filter, until it passes. Do not run the whole script again for
      it.
@@ -477,7 +483,9 @@ what it needs.
   job's box having no network (box mode) (a name that does not resolve, `proxyconnect`, an
   image not found locally, a `git clone` of another repository), nothing in the
   code can fix it. Stop at once with `STATUS: BLOCKED` and that line of the log
-  (`BLOCKED: environment`); never work around it in the code. Another
+  (`BLOCKED: environment`); never work around it in the code. A program that
+  `fx run` does not find (exit 127, with the way this repository runs it) is
+  not this: do what its answer says. Another
   repository of the project is next to your clone: `$FACTORY_CLONE_<NAME>`.
 
 ## A secret in a commit

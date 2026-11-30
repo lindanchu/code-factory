@@ -1281,7 +1281,9 @@ script's own setup (containers, test database) for a builder's single test; it i
 for the gate (init.md, Stages). A script whose toolchain is only in its container has a `run`
 stage, and `fx run --job` answers at once (exit 127, before any waiting) when the program it
 starts is not where it would run, naming this repository's way: the `run` stage, the stages, or
-that the script has none (then the builder reports that single tests could not be run). Tell the user in one line. Every other step of the round runs
+that the script has none (then the builder reports that single tests could not be run; a package's builder ends
+READY with "tests not run", never BLOCKED for it). `fx run --job <job> --repo <name>` runs in that repository's clone
+of a job of several repositories, as `fx checks --repo` does. Tell the user in one line. Every other step of the round runs
 as always, a failure is never taken over, and `fx pr` still runs the checks on what it
 pushes when merging the target branch made a new commit. When `checks.reused` is false
 and `not_reused_because` is there, that is what changed since the builder's run.
