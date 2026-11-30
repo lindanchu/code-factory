@@ -74,7 +74,7 @@ class ReworkOverAFolderThatStaysTest(unittest.TestCase):
                 mock.patch.object(fx.os, "rename", cannot_rename), \
                 mock.patch.object(fx, "job_clone", lambda *a, **kw: self.fail("cloned over leftovers")):
             with self.assertRaises(fx.FxError) as cm:
-                fx.rework_clone(mock.Mock(), job, "app", [], {"b": "x"})
+                fx.rework_clone(mock.Mock(work=tmp), job, "app", [], {"b": "x"})
         self.assertEqual(cm.exception.code, 3)
         self.assertIn(wt, str(cm.exception))
         self.assertIn("sudo rm -rf", str(cm.exception))

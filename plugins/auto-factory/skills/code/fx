@@ -118,7 +118,7 @@ REPO_KEY_GLOBS = ("setup", "copy_into_worktree", "copy_from", "clone", "clone.*"
                   "desktop", "desktop.*", "review.checks", "sandbox", "sandbox.*") + REPO_ONLY_KEYS
 # What a job keeps for each of its repositories (job.json's repos{}); everything else of a job is project-wide.
 JOB_REPO_FIELDS = ("branch", "worktree", "base_branch", "base_ref", "target_branch", "setup_done", "checks_passed_at",
-                   "pushed_head", "pr_url", "pr_hint", "secret_reset_to", "secret_bounces", "clone_removed_at",
+                   "pushed_head", "pr_url", "pr_hint", "secret_reset_to", "secret_bounces", "clone_removed_at", "clone_leftover",
                    "baselines_start", "candidates", "logic_base")
 REPO_LEARN_KEYS = ("comments", "pending_edits", "edits_seen")
 CHECKS_DIR = "checks"  # every file in it, at any depth: the scripts and whatever they source or read
@@ -1289,25 +1289,49 @@ def clone_present(wt):
     return r.returncode == 0 and os.path.realpath((r.stdout or "").strip()) == os.path.realpath(wt)
 
 
-def clone_leftover_aside(wt):
+def clone_leftover_aside(wt, trash=None):
     """Free a clone's path of what a deletion left behind: deleted when it can be (by this machine's user, else as
-    root through a container, as it was written), else moved aside next to it (a rename only needs the parent folder).
-    Returns where it went, or None when nothing was left."""
+    root through a container, as it was written), else moved to trash (<work>/_trash, fx doctor names what is there), or
+    next to it when that cannot be (a rename only needs the parent folders). Returns where it went, or None when nothing
+    was left."""
     if not wt or not os.path.lexists(wt):
         return None
     shutil.rmtree(wt, ignore_errors=True)
     if not os.path.lexists(wt) or leftover_delete_as_root(wt):
         return None
-    aside = "%s.leftover-%s" % (wt.rstrip("/"), time.strftime("%Y%m%d-%H%M%S"))
-    k = 1
-    while os.path.lexists(aside):
-        k += 1
-        aside = "%s.leftover-%s-%d" % (wt.rstrip("/"), time.strftime("%Y%m%d-%H%M%S"), k)
-    os.rename(wt, aside)
-    return aside
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    name = re.sub(r"[^\w.-]+", "_", "-".join(os.path.realpath(wt).rstrip("/").split(os.sep)[-2:]))
+    places = ([os.path.join(trash, "%s.leftover-%s" % (name, stamp))] if trash else []) + \
+        ["%s.leftover-%s" % (wt.rstrip("/"), stamp)]
+    err = None
+    for aside in places:
+        k, base = 1, aside
+        while os.path.lexists(aside):
+            k += 1
+            aside = "%s-%d" % (base, k)
+        try:
+            os.makedirs(os.path.dirname(aside), exist_ok=True)
+            os.rename(wt, aside)
+            return aside
+        except OSError as e:
+            err = e
+    raise err
+
+
+def trash_leftovers(ctx):
+    """What fx moved aside because it could not delete it (written by a container as root): in <work>/_trash, and next
+    to a clone as fx 3.18 to 3.22 left it."""
+    work = ctx.work
+    found = [os.path.join(work, TRASH_DIR, n) for n in sorted(os.listdir(os.path.join(work, TRASH_DIR)))
+             ] if os.path.isdir(os.path.join(work, TRASH_DIR)) else []
+    found += sorted(p_ for p_ in glob.glob(os.path.join(work, "*", "*.leftover-*"))
+                    if os.path.basename(os.path.dirname(p_)) != TRASH_DIR)
+    return found
 
 
 LEFTOVER_MOUNT = "/fx-leftover-parent"
+LEFTOVER_IMAGE = "busybox:latest"  # pulled only when no image already on the machine deleted a leftover
+TRASH_DIR = "_trash"  # <work>/_trash: what fx could not delete, kept for a person to delete as root (fx doctor names it)
 
 
 def leftover_images():
@@ -1327,7 +1351,10 @@ def leftover_delete_as_root(wt, tries=3):
     parent, name = os.path.split(os.path.realpath(wt).rstrip("/"))
     if not name or name in (".", "..") or "/" in name or not os.path.isdir(parent) or parent == "/":
         return False
-    for img in leftover_images()[:tries]:
+    imgs = leftover_images()[:tries]
+    if LEFTOVER_IMAGE not in imgs and try_out(["docker", "pull", "-q", LEFTOVER_IMAGE], timeout=180) is not None:
+        imgs.append(LEFTOVER_IMAGE)  # none on this machine could: the smallest shell, pulled once and kept
+    for img in imgs:
         try_out(["docker", "run", "--rm", "--pull=never", "--network", "none", "--user", "0:0", "--entrypoint", "rm",
                  "-v", "%s:%s" % (parent, LEFTOVER_MOUNT), img, "-rf", "--", "%s/%s" % (LEFTOVER_MOUNT, name)],
                 timeout=300)
@@ -1383,11 +1410,12 @@ def drop_clone(ctx, job, force=False):
         if e.get("setup_done"):
             clone_size_learn(ctx, e["worktree"])
         try:
-            aside = clone_leftover_aside(e["worktree"])
+            aside = clone_leftover_aside(e["worktree"], os.path.join(ctx.work, TRASH_DIR))
         except OSError as err:
             aside = "%s (could not be moved aside: %s)" % (e["worktree"], err)
         if aside:
             leftovers.append(aside)
+            e["clone_leftover"] = aside  # the clone is gone; what a person must still delete is there
         if not os.path.lexists(e["worktree"]):  # only a clone really gone is removed: a rework clones it again
             e["clone_removed_at"] = now()
     for p_ in packages.values():
@@ -1398,8 +1426,9 @@ def drop_clone(ctx, job, force=False):
         os.rmdir(home)
     job_boxes_rest(ctx, job["id"], end=True)  # the job is over: its boxes go, with what they held
     if leftovers:
-        return ("removed; files this machine's user cannot delete (written by a container as another user) were "
-                "left in %s: delete them as that user (for example sudo rm -rf)" % ", ".join(leftovers))
+        return ("removed (partial); files this machine's user cannot delete (written by a container as another user) "
+                "were moved to %s: delete them as that user (for example sudo rm -rf); fx doctor names them until then"
+                % ", ".join(leftovers))
     return "removed"
 
 
@@ -3793,6 +3822,8 @@ def cmd_ctx(ctx, a):
     job = ctx.load(a.job)
     jd = ctx.job_dir(job["id"])
     agent = a.agent
+    if agent == "spec" and design_sites(ctx):
+        job = job_design_unpack(ctx, job)  # an issue.md an agent wrote may link a design site
     if agent in ("spec", "planner", "approver") and lane_skips(job, agent):
         if agent == "approver":
             lane_check(ctx, job)  # the diff as it is now, once more
@@ -3918,6 +3949,15 @@ def cmd_ctx(ctx, a):
                      "reach every state; its state table, autotest-states.json, gives each state's code): %s"
                      % job["design"]["dir"])
         lines += design_notes(job["design"]["dir"])
+    if agent in ("spec", "builder", "ux", "ui"):
+        d_ = job.get("design") or {}
+        if d_.get("problems"):
+            lines.append("Design files of the ticket fx could not get (ask the person, or go on without them and say "
+                         "so): %s" % "; ".join(d_["problems"][:15]))
+        if d_.get("unfetched"):
+            lines.append("Design links in the ticket on a host not in design.sites of factory.json, so fx did not fetch "
+                         "them (untrusted; ask the person whether they are the ticket's design): %s"
+                         % ", ".join(d_["unfetched"][:10]))
     apps = (job_apps(ctx, job) if ctx.repos else []) if several else (["app"] if rctx.c("app.up") else [])
     uctx = repo_ctx(ctx, ui_repo(ctx, job)) if several else rctx
     if agent in ("builder", "ux", "ui") and uctx.c("ui_checks.enabled", True) and apps:
@@ -4666,6 +4706,14 @@ def cmd_setup(ctx, a):
         names = [a.repo_name]
     if not names:
         raise FxError("%s has no clones yet: intake names its repositories, then fx repos clones them" % job["id"], code=3)
+    gone = [n for n in names if not clone_present(job["repos"][n].get("worktree"))]
+    if gone:  # a folder a cleanup could not empty is no clone: nothing is set up in it, and setup_done says nothing
+        for n in gone:
+            job["repos"][n]["setup_done"] = False
+        ctx.save(job, "no git clone of %s: setup_done reset" % ", ".join(gone))
+        raise FxError("%s has no git clone of %s (%s): `%s rework %s` clones it again, then fx setup" % (
+            job["id"], ", ".join(gone), ", ".join(str(job["repos"][n].get("worktree")) for n in gone), FX_CMD,
+            job["id"]), code=3, extra={"next": "rework"})
     filled = local_files_fill(ctx, {"repos": {n: job["repos"][n] for n in names}})
     # The job's box first (decision J4): without a sandbox, nothing of the job runs until the person says how.
     box = job_box_of(ctx, job, setup=False, for_setup=True)
@@ -18420,15 +18468,116 @@ def design_style_results(rep_):
     return out
 
 
+DESIGN_SITE_MAX_FILES, DESIGN_SITE_MAX_BYTES = 300, 50 * 1024 * 1024  # one feature's files on a design site, at most
+URL_RE = re.compile(r"""https?://[^\s<>()\[\]"'`|]+""")
+DESIGN_SITE_PATH_RE = re.compile(r"/([\w.-]+)/(features/[\w.-]+|ds)(?:/|$)")
+DESIGN_FILE_RE = re.compile(r"/(spec|screen)\.html$|/spec\.md$|/data\.json$|/changes\.md$")
+
+
+def design_sites(ctx):
+    """The design sites the factory may fetch from (design.sites in factory.json): https base URLs, without a slash at
+    the end. A link in a ticket reaches no other host."""
+    return [s_.rstrip("/") for s_ in ctx.c("design.sites", []) or [] if isinstance(s_, str) and
+            re.match(r"^https://[^/\s]+(/[^\s]*)?$", s_.strip())]
+
+
+def design_site_links(ctx, text):
+    """The design-site features a ticket links to: ({(site, platform, dir): url}, [design links to other hosts]). A
+    feature is <site>/<platform>/features/<slug>/..., the design system <site>/<platform>/ds/..."""
+    sites, found, other = design_sites(ctx), {}, []
+    for url in URL_RE.findall(text or ""):
+        url = url.rstrip(".,;:!?")
+        site = next((s_ for s_ in sites if url.startswith(s_ + "/")), None)
+        if site:  # the path under the site's base: <platform>/features/<slug>/... or <platform>/ds/...
+            m = DESIGN_SITE_PATH_RE.match(urllib.parse.unquote(urllib.parse.urlsplit(url).path[
+                len(urllib.parse.urlsplit(site).path):]))
+            if m:
+                found.setdefault((site, m.group(1), m.group(2)), url)
+                continue
+        path = urllib.parse.unquote(urllib.parse.urlsplit(url).path)
+        if DESIGN_SITE_PATH_RE.search(path) or DESIGN_FILE_RE.search(path):
+            other.append(url)  # looks like a design file, on a host design.sites does not name
+    return found, sorted(set(other))
+
+
+def design_site_get(url, limit):
+    """GET without credentials, never following a redirect: (bytes or None, the problem in words or None)."""
+    req = urllib.request.Request(url, headers={"User-Agent": "code-factory"})
+    try:
+        with urllib.request.build_opener(_NoRedirect).open(req, timeout=60) as r:
+            data = r.read(limit + 1)
+    except urllib.error.HTTPError as e:
+        return None, "HTTP %s" % e.code
+    except (urllib.error.URLError, OSError, ValueError) as e:
+        return None, "not reached (%s)" % (getattr(e, "reason", None) or e)
+    if len(data) > limit:
+        return None, "larger than %d MB" % (limit // (1024 * 1024))
+    return data, None
+
+
+def design_site_fetch(ctx, job, top, text):
+    """The features of the design sites a ticket links to (design.sites), each downloaded with every file its site's
+    features.json lists into top/<slug>-<version>/, where design_packages finds it like an unpacked archive. Returns
+    ({key: {url, version, dir, files}}, problems, links it did not fetch). A feature already fetched at the same version
+    is not fetched again."""
+    found, other = design_site_links(ctx, text)
+    before = ((job.get("design") or {}).get("sites") or {})
+    got, problems = {}, []
+    for (site, platform, rel), url in sorted(found.items()):
+        key = "%s/%s/%s" % (site, platform, rel)
+        idx_url = "%s/%s/features.json" % (site, urllib.parse.quote(platform))
+        raw, why = design_site_get(idx_url, DESIGN_SITE_MAX_BYTES)
+        if raw is None:
+            problems.append("%s: its site's features.json (%s): %s" % (url, idx_url, why))
+            continue
+        try:
+            entry = next((f for f in json.loads(raw.decode("utf-8")) if isinstance(f, dict) and f.get("dir") == rel), None)
+        except (ValueError, UnicodeDecodeError, TypeError):
+            entry = None
+        if not entry or not isinstance(entry.get("files"), dict):
+            problems.append("%s: features.json of %s/%s lists no %s" % (url, site, platform, rel))
+            continue
+        version = re.sub(r"[^\w.-]+", "_", str(entry.get("package") or "unversioned"))[:40]
+        name = "%s-%s" % (re.sub(r"[^\w.-]+", "_", str(entry.get("slug") or rel.split("/")[-1]))[:60], version)
+        dest = os.path.join(top, name)
+        old = before.get(key) or {}
+        if old.get("version") == version and os.path.isdir(dest) and not old.get("problems"):
+            got[key] = old
+            continue
+        shutil.rmtree(dest, ignore_errors=True)
+        files = [f for f in entry["files"] if isinstance(f, str)][:DESIGN_SITE_MAX_FILES]
+        mine, left = [], DESIGN_SITE_MAX_BYTES
+        for f in files:
+            parts = f.split("/")
+            if not f or f.startswith("/") or any(x in ("", ".", "..") for x in parts) or \
+                    not all(re.match(r"^[\w. -]+$", x) for x in parts):
+                mine.append("%s: not a plain file name, left out" % f[:80])
+                continue
+            data, why = design_site_get("%s/%s/%s/%s" % (site, urllib.parse.quote(platform), urllib.parse.quote(rel),
+                                                         urllib.parse.quote(f)), left)
+            if data is None:
+                mine.append("%s: %s" % (f, why))
+                continue
+            left -= len(data)
+            path = os.path.join(dest, *parts)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "wb") as fh:
+                fh.write(data)
+        problems += ["%s %s: %s" % (name, url, p_) for p_ in mine]
+        got[key] = {"url": url, "version": version, "dir": name, "files": len(files), "problems": mine}
+    return got, problems, other
+
+
 def job_design_unpack(ctx, job):
     """The design packages a job's ticket attaches (.zip, downloaded with the issue), unpacked as data into design/ of
     its folder, each with the state table the auto test makes. An archive already unpacked is not unpacked again."""
     jd = ctx.job_dir(job["id"])
     adir = os.path.join(jd, "attachments")
     zips = sorted(f for f in (os.listdir(adir) if os.path.isdir(adir) else []) if f.lower().endswith(".zip"))
-    if not zips:
-        return job
     top = os.path.join(jd, "design")
+    sites, site_problems, unfetched = design_site_fetch(ctx, job, top, read(os.path.join(jd, "issue.md"), "") or "")
+    if not zips and not sites and not unfetched and not site_problems and not job.get("design"):
+        return job
     before = json.dumps(job.get("design"), sort_keys=True)
     seen = dict((job.get("design") or {}).get("sha") or {})
     earlier = (job.get("design") or {}).get("problems") or []
@@ -18451,9 +18600,14 @@ def job_design_unpack(ctx, job):
                 problems += ["%s: %s" % (z, p) for p in design_index(pkg)[1][:5]]
             seen[z] = digest
         files.append(z)
-    job["design"] = {"dir": top, "files": files, "sha": {z: seen[z] for z in files}, "problems": problems}
+    job["design"] = {"dir": top, "files": files, "sha": {z: seen[z] for z in files}, "problems": problems + site_problems}
+    if sites:
+        job["design"]["sites"] = sites
+    if unfetched:
+        job["design"]["unfetched"] = unfetched
     if json.dumps(job["design"], sort_keys=True) != before:
-        ctx.save(job, "design package: %s" % (", ".join(files) or "none could be unpacked"))
+        ctx.save(job, "design package: %s" % (", ".join(files + ["%s (site)" % v["dir"] for v in sites.values()]) or
+                                              "none could be unpacked"))
     return job
 
 
@@ -23214,8 +23368,14 @@ def doctor_checks(ctx, issue=None, session=True, live=False):
             not git(["remote"], ctx.factory, check=False).stdout.split():
         add("factory repository has a remote (advice)", True, "no remote: a local commit could change what the gate checks "
             "and nobody would see it")
-    left = sorted(n for n in os.listdir(ctx.work) if n != WORK_MARKER) if os.path.isdir(ctx.work) else []
+    left = sorted(n for n in os.listdir(ctx.work) if n not in (WORK_MARKER, TRASH_DIR)) if os.path.isdir(ctx.work) else []
     add("project clones on this machine", True, ", ".join(left) or "none")
+    trash = trash_leftovers(ctx) if os.path.isdir(ctx.work) else []
+    if trash:
+        add("files fx could not delete (advice)", True, "%d folder(s) written by a container as another user, moved aside "
+            "when their clone was removed: %s. Delete them as that user, for example sudo rm -rf %s" % (
+                len(trash), ", ".join(trash[:5]) + (" ..." if len(trash) > 5 else ""),
+                " ".join(shlex.quote(t) for t in trash[:5])))
     sources = {}
     for n in ctx.repo_names() or [None]:
         need = (ctx.rc(n, "copy_into_worktree", []) if n else ctx.c("copy_into_worktree", [])) or []
@@ -31477,6 +31637,11 @@ def cmd_repos(ctx, a):
         if job.get("repos_pending") is True:
             raise FxError("intake has not named this job's repositories yet: fx result %s intake first" % job["id"],
                           code=3)
+        gone = [n for n in have if not clone_present(job["repos"][n].get("worktree"))]
+        if gone:
+            raise FxError("%s has %s, but no git clone of %s any more (%s): `%s rework %s` clones it again" % (
+                job["id"], ", ".join(have), ", ".join(gone), ", ".join(str(job["repos"][n].get("worktree")) for n in gone),
+                FX_CMD, job["id"]), code=3, extra={"next": "rework"})
         raise FxError("nothing to clone: %s already has %s" % (job["id"], ", ".join(have) or "no repository"), code=3)
     if not job.get("perms_task"):  # fx new asked only for the repositories it knew of
         perms_gate_new(ctx, a, perm_repos_of(ctx, todo), selftest_restore_missing(ctx))
@@ -33762,7 +33927,8 @@ def rework_clone(ctx, job, name, notes, heads):
     if clone_present(wt):
         return
     try:
-        aside = clone_leftover_aside(wt)  # what the last cleanup could not delete is no clone: it would hide the fresh one
+        aside = clone_leftover_aside(wt, os.path.join(ctx.work, TRASH_DIR))  # what the last cleanup could not delete is
+        # no clone: it would hide the fresh one
     except OSError as err:
         raise FxError("%s holds no git clone of %s, only files that could not be deleted or moved aside (%s): delete "
                       "them as the user that wrote them (for example sudo rm -rf), then run the rework again" % (
@@ -33781,6 +33947,7 @@ def rework_clone(ctx, job, name, notes, heads):
         job_clone(ctx, wt, e["branch"], start=e["base_ref"], repo=name)  # never pushed: start again from the base
     e["setup_done"] = False
     e.pop("clone_removed_at", None)
+    e.pop("clone_leftover", None)
     if len(job["repos"]) == 1:
         notes.append("fresh clone of %s; run fx setup again" % e["branch"])
     else:
@@ -33794,16 +33961,24 @@ def rework_merged(ctx, job, name, rest, notes):
     request, branch and learning cursors stay in its entry, marked merged, so learning still reads them."""
     e = job["repos"][name]
     wt = e.get("worktree")
-    if wt and os.path.isdir(wt):
+    if clone_present(wt):
         k, dirty = unsaved_work(ctx, job, wt, name)
         if k or dirty:
             raise FxError("the pull request of %s is merged, but its clone %s has work that is not on the remote (%s): "
                           "push it or discard it, then run the rework again" % (
                               name, wt, "%d commit(s)" % k if k else dirty.splitlines()[0]), code=3)
-        shutil.rmtree(wt, ignore_errors=True)
+    try:
+        aside = clone_leftover_aside(wt, os.path.join(ctx.work, TRASH_DIR))  # the clone, or what a cleanup left of it
+    except OSError as err:
+        raise FxError("%s holds files that could not be deleted or moved aside (%s): delete them as the user that "
+                      "wrote them (for example sudo rm -rf), then run the rework again" % (wt, err), code=3)
+    if aside:
+        notes.append("%s: %s held files that could not be deleted (written by a container as another user): moved to "
+                     "%s; delete them as that user" % (name, wt, aside))
     base = e.get("base_branch") or ctx.rc(name, "base_branch", "main")
     e.update(role="run", merged=now(), base_branch=base, base_ref="%s/%s" % (REMOTE, base), setup_done=False)
     e.pop("clone_removed_at", None)
+    e.pop("clone_leftover", None)
     if name in needed_repos(ctx, rest):
         e["worktree"] = wt or job_clone_dir(ctx, job["id"], name)
         run_clone(ctx, e["worktree"], base, name)

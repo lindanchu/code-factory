@@ -1310,6 +1310,19 @@ stay `opus` there. To have them on Sonnet too, set both to `"sonnet"`, commit an
 - The VM's memory: one box per job at once (and per candidate or package). Its 6 GB held three small web
   jobs at once with room to spare (above); since 3.13 you choose it, from what fx measured (below).
 
+### Upgrading to 3.23.0: design packages on a design site, clones a container wrote into
+
+- A ticket that links its design on a design site (no attached zip; `<site>/<platform>/features/<name>/spec.md` and
+  the like) gets that feature's files fetched into the job's `design/<name>-<version>/`, read as an attached package,
+  when the site is named in `design.sites` of factory.json (new; `/auto-factory:code init` asks). A file the site
+  refuses is named in the agents' prompts with its status; a design link to a host not named there is only listed,
+  never fetched. Add your design site to `design.sites` to use it.
+- Removing a clone that a container wrote into as root: when no image on the machine can delete those files, fx pulls
+  `busybox` once to do it; what still cannot be deleted goes to `<work>/_trash/`, is kept in the job
+  (`clone_leftover`), and `fx doctor` names it until a person deletes it (`sudo rm -rf`). A folder without `.git` is no
+  clone for `fx setup` and `fx repos` (they point to `fx rework`, and `setup_done` is reset), nor for a rework whose
+  merged repository runs from its base.
+
 ### Upgrading to 3.22.1: a ZAP tunnel that does not open no longer crashes
 
 - When the full ZAP scan's ssh tunnel into the sandbox VM does not open, fx falls back (the VM's gateway, or this

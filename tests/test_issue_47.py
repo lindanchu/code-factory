@@ -101,7 +101,8 @@ class ReworkOverLeftoversTest(test_jobs_store.FinishedJobMovesTest):
         self.assertTrue(fx.clone_present(wt))
         self.assertTrue(res["setup_needed"])
         self.assertTrue(any(".leftover-" in n and "moved to" in n for n in res["notes"]), res["notes"])
-        asides = [d for d in os.listdir(os.path.dirname(wt)) if d.startswith("T-1.leftover-")]
+        trash = os.path.join(self.f.ctx().work, fx.TRASH_DIR)  # 3.23: into <work>/_trash, which fx doctor names
+        asides = [d for d in os.listdir(trash) if "T-1.leftover-" in d]
         self.assertEqual(len(asides), 1)
 
     def test_a_rework_that_still_has_no_clone_fails_plainly(self):
@@ -138,7 +139,8 @@ class DropCloneLeftoversTest(unittest.TestCase):
                 mock.patch.object(fx, "clone_containers_stop", lambda *a: None), \
                 mock.patch.object(fx, "job_boxes_rest", lambda *a, **kw: None):
             got = fx.drop_clone(ctx, job, force=True)
-        self.assertIn("left in %s.leftover-" % wt, got)
+        self.assertIn("moved to %s" % os.path.join(tmp, "work", fx.TRASH_DIR, ""), got)
+        self.assertIn("T-9.leftover-", job["repos"]["app"]["clone_leftover"])
         self.assertFalse(os.path.lexists(wt))
         self.assertIn("clone_removed_at", job["repos"]["app"])
 

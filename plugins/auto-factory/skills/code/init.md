@@ -609,6 +609,12 @@ measured against the design package with its thresholds and its way of reading e
 measured**). When it has none yet, leave the setting empty and say that screens are compared with the design by eye
 until it exists.
 
+**Design site.** Ask, in plain words, whether the design team publishes its packages to a design site (a static site
+whose links tickets carry, `<site>/<platform>/features/<name>/spec.md` and the like, instead of an attached zip). When
+it does, ask for the site's base URL (https) and put it in `design.sites` (one entry per site). fx then fetches a
+linked feature's files into the job's `design/`, as it unpacks an attached package; links to any other host are only
+named to the agents. When it does not, leave `design.sites` empty.
+
 **Is there a mobile app?** Always ask, in plain words, with AskUserQuestion, even when the scan answers it (say
 what the scan saw): "Dự án có app mobile (iOS, Android) không?": this repository is the app (`this`); the app is
 another repository of the project (`elsewhere`: ask which one; one not in `repos` yet is added with

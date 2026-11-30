@@ -1353,8 +1353,10 @@ judge a screen by one rule: element by element, the design page drawn with the d
 screen size, with the thresholds the project's owner chose for the auto test. It needs two things:
 
 - **A design package with a state table.** A job unpacks the design packages its ticket attaches (`.zip`, with the
-  issue) into `design/` of its folder and gives each the state table the auto test makes (`autotest-states.json`);
-  a review takes the package the user chose (`fx review design`). Without one, the auto test repository's current
+  issue) into `design/` of its folder and gives each the state table the auto test makes (`autotest-states.json`).
+  A ticket that only links a feature on a design site named in `design.sites` gets that feature's files fetched into
+  `design/<name>-<version>/` (when the issue is fetched, and again before the spec); a file the site refuses, and a
+  design link to another host, are named in the agents' prompts, never fetched; a review takes the package the user chose (`fx review design`). Without one, the auto test repository's current
   package is used.
 - **The project's auto test repository** (`ui_checks.design.test_repo`, its git URL; init asks for it). fx reads it
   from a copy in this machine's cache: the thresholds and screen size from its `autotest.json`, and its profile
