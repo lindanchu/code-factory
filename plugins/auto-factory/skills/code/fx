@@ -2967,15 +2967,20 @@ def project_env(ctx, **extra):
     return env
 
 
+def compose_project_name(job_id, repo=None):
+    """The compose project a job's app.up runs as (COMPOSE_PROJECT_NAME): factory_<job>, and _<repo> in a job of
+    several repositories."""
+    name = "factory_" + re.sub(r"[^a-z0-9]", "_", str(job_id).lower())
+    return name + "_" + re.sub(r"[^a-z0-9]", "_", repo) if repo else name
+
+
 def app_env(ctx, job, make=True):
     """The environment of a repository's app and of what runs against it (seed.sh, e2e, security.zap_auth): its port and
     database, the URLs of the apps started before it and its own (FACTORY_URL_<NAME>, and all of them as JSON
     {name: URL} in FACTORY_APP_URLS), and its app.env with {url:<repo>}, {port}, {db} and {job}."""
     ctx, job = one_app(ctx, job)
     db = app_db(ctx, job)
-    compose = "factory_" + re.sub(r"[^a-z0-9]", "_", job["id"].lower())
-    if several_repos(job):
-        compose += "_" + re.sub(r"[^a-z0-9]", "_", job["repo"])
+    compose = compose_project_name(job["id"], job["repo"] if several_repos(job) else None)
     extra = dict(FACTORY_JOB=job["id"], FACTORY_PORT=str(job["port"]), PORT=str(job["port"]),
                  **dict(baselines_env(ctx, job.get("worktree") or ""), **clone_env(job)))
     extra.update(lane_env(ctx, job, make=make))  # where this job reads the folders a lane protects
@@ -13773,7 +13778,7 @@ PRESSURE_MODES = ("small", "strict", "critical")
 PRESSURE_WORDS = ("fine", "short", "critical")
 PLACE_POLL_SEC = float(os.environ.get("FACTORY_POLL_SEC") or 2)
 DOCKER_PS_FORMAT = ('{{.Names}}\t{{.Label "com.docker.compose.project"}}\t{{.Label "com.docker.compose.project.working_dir"}}'
-                    '\t{{.Label "fx.place"}}\t{{.Label "com.docker.compose.oneoff"}}\t{{.Mounts}}')
+                    '\t{{.Label "fx.place"}}\t{{.Label "com.docker.compose.oneoff"}}\t{{.Mounts}}\t{{.Ports}}')
 
 
 def ledger_dir():
@@ -14218,7 +14223,23 @@ def meter_host():
 
 
 def norm_mount(path):
-    return path[len("/host_mnt"):] if path.startswith("/host_mnt/") else path  # Docker Desktop's name for the Mac's folders
+    """A folder a container mounts, as this machine names it. Docker Desktop names the Mac's folders /host_mnt/..., and
+    on Windows (WSL2) a drive's folders /run/desktop/mnt/host/<drive>/..., which WSL names /mnt/<drive>/..."""
+    if path.startswith("/host_mnt/"):
+        return path[len("/host_mnt"):]
+    m = re.match(r"^/run/desktop/mnt/host/([a-z])(/.*)?$", path)
+    return "/mnt/%s%s" % (m.group(1), m.group(2) or "") if m else path
+
+
+def host_ports(text):
+    """The ports of this machine a container publishes, as (first, last) ranges, from docker ps's Ports column:
+    0.0.0.0:5110->80/tcp, [::]:5110->80/tcp, 127.0.0.1:5111-5112->81-82/tcp. A port it does not publish (3306/tcp) is
+    none of this machine's."""
+    found = set()
+    for m in re.finditer(r":(\d+)(?:-(\d+))?->", text or ""):
+        lo = int(m.group(1))
+        found.add((lo, max(lo, int(m.group(2) or lo))))
+    return sorted(found)
 
 
 def meter_docker(pick=None):
@@ -14233,10 +14254,11 @@ def meter_docker(pick=None):
         return None
     rows = {}
     for line in (try_out(["docker", "ps", "--no-trunc", "--format", DOCKER_PS_FORMAT], timeout=30) or "").splitlines():
-        p = (line.split("\t") + [""] * 6)[:6]
+        p = (line.split("\t") + [""] * 7)[:7]
         if p[0]:
-            rows[p[0]] = {"name": p[0], "project": p[1], "workdir": p[2], "place": p[3], "oneoff": p[4] == "True",
-                          "mounts": [norm_mount(m) for m in p[5].split(",") if m.startswith("/")], "mem_mb": 0.0, "cpu": 0.0}
+            rows[p[0]] = {"name": p[0], "project": p[1], "workdir": norm_mount(p[2]), "place": p[3], "oneoff": p[4] == "True",
+                          "mounts": [norm_mount(m) for m in p[5].split(",") if m.startswith("/")], "ports": host_ports(p[6]),
+                          "mem_mb": 0.0, "cpu": 0.0}
     names = list(rows) if pick is None else [c["name"] for c in pick(list(rows.values()))]
     if names:
         stats = try_out(["docker", "stats", "--no-stream", "--format", "{{.Name}}\t{{.MemUsage}}\t{{.CPUPerc}}"]
@@ -14263,15 +14285,21 @@ def container_of_folders(c, folders):
     return any(path_under(c["workdir"], f) for f in folders) or any(path_under(m, f) for m in c["mounts"] for f in folders)
 
 
-def containers_of(docker, folders, projects=(), place=None):
+def container_of_ports(c, ports):
+    """Does the container publish a port of these blocks ([first, how many]): a job's block is no other job's."""
+    return any(lo <= b + w - 1 and b <= hi for lo, hi in c.get("ports") or [] for b, w in ports or [])
+
+
+def containers_of(docker, folders, projects=(), place=None, ports=()):
     """The containers that belong to these folders (a job's clone, its job folder): started by compose from one of them,
-    or mounting one, or in the same compose project as one that does, or started by fx for this place. Nothing here is
-    the project's own naming."""
+    or mounting one, or publishing a port of the step's block (ports: [first, how many]), or in the same compose project
+    as one that does or as the step was given (projects: the one fx names the job's stack, COMPOSE_PROJECT_NAME), or
+    started by fx for this place. Nothing here is the project's own naming."""
     if not docker:
         return [], set()
     mine, projs = [], set(projects)
     for c in docker["containers"]:
-        if (place and c["place"] == place) or container_of_folders(c, folders):
+        if (place and c["place"] == place) or container_of_folders(c, folders) or container_of_ports(c, ports):
             mine.append(c)
             if c["project"]:
                 projs.add(c["project"])
@@ -14355,7 +14383,8 @@ def meter_read(leases, full=True, detail=False):
     def of_the_steps(rows):
         found = {}
         for lid, l in leases.items():
-            for c in containers_of({"containers": rows}, l.get("folders") or [], l.get("projects") or [], place=lid)[0]:
+            for c in containers_of({"containers": rows}, l.get("folders") or [], l.get("projects") or [], place=lid,
+                                   ports=l.get("ports") or ())[0]:
                 found[c["name"]] = c
         return list(found.values())
 
@@ -14367,7 +14396,8 @@ def meter_read(leases, full=True, detail=False):
     # containers are that command's, and the package's own place sees what its stack uses at rest, which is what the
     # next package is then counted at for the hours it is built.
     for lid, l in sorted(leases.items(), key=lambda kv: (bool(kv[1].get("tie")), kv[1].get("started") or 0)):
-        mine, projs = containers_of(docker, l.get("folders") or [], l.get("projects") or [], place=lid)
+        mine, projs = containers_of(docker, l.get("folders") or [], l.get("projects") or [], place=lid,
+                                    ports=l.get("ports") or ())
         mine = [c for c in mine if c["name"] not in counted]
         counted.update(c["name"] for c in mine)
         rss, cpu = tree_usage(table, l["pid"]) if l.get("pid") and not l.get("tie") else (0.0, 0.0)
@@ -14450,24 +14480,31 @@ def costs_load():
     return c if isinstance(c, dict) else {}
 
 
-def cost_expected(cfg, factory, kind, no_zap=False):
+def cost_expected(cfg, factory, kind, no_zap=False, makeup=None):
     """What a step is counted at before it has used anything: the highest of the last measurements of this kind of step
     in this factory, plus a margin, or a share of the machine until there is one. Memory by its peak, since running out
     kills a job; CPUs by what the step used on average, since being short of them only makes it slower. no_zap: a gate's
     app phase that will not run ZAP (security.zap_gate): counted by the phases that ran none, never by ZAP's memory;
-    until one was measured, at the share of the machine, and never at more than one that ran ZAP."""
+    until one was measured, at the share of the machine, and never at more than one that ran ZAP. makeup: where the
+    step's project commands run ("host", or "box" in the sandbox VM; step_makeup). Once a step of this kind was measured
+    with its makeup written down, only the measurements of the same makeup count: a gate whose containers ran in a box
+    says nothing about one on this machine's Docker, nor the other way round. Measurements from before that (no makeup:
+    up to 3.21, when they could be of either, with ZAP still in the gate) count only until then (#59). None: all count,
+    as before."""
     seen = [s for s in (costs_load().get("%s|%s" % (factory or "-", kind)) or []) if isinstance(s, dict) and "seconds" in s]
     if kind == "package":
         # Up to 1.8 a builder's heavy commands ran inside its package's place, so a package was measured at the peak of
         # a whole test suite and every later package was counted at that for as long as it was built. Those
         # measurements say nothing about a package now (see cmd_run): only what was measured since counts.
         seen = [s for s in seen if s.get("at_rest")]
+    if makeup and any(s.get("makeup") for s in seen):
+        seen = [s for s in seen if s.get("makeup") == makeup]
     with_zap = [s for s in seen if not s.get("no_zap")]
     if no_zap:
         seen = [s for s in seen if s.get("no_zap")]
         if not seen:
             need = {"share": dict(cfg["first_guess"])}
-            most = cost_expected(cfg, factory, kind)[0] if with_zap else {}
+            most = cost_expected(cfg, factory, kind, makeup=makeup)[0] if with_zap else {}
             if most and "share" not in most:  # what a gate with ZAP was measured at is the most one without can need
                 need["at_most"] = most
             return need, "a first guess: not measured on this machine yet without ZAP"
@@ -14489,15 +14526,15 @@ def cost_expected(cfg, factory, kind, no_zap=False):
     return {"share": guess}, "a first guess: not measured on this machine yet"
 
 
-def cost_learn(factory, kind, peak, seconds, zap_vm=False, no_zap=False):
+def cost_learn(factory, kind, peak, seconds, zap_vm=False, no_zap=False, makeup=None):
     """zap_vm: the step's full ZAP scan ran in the sandbox VM, so its memory is not in what was measured here. no_zap: a
-    gate counted without ZAP that ran none (cost_expected)."""
+    gate counted without ZAP that ran none (cost_expected). makeup: where its project commands ran (step_makeup)."""
     with ledger_lock():
         c = costs_load()
         rows = c.setdefault("%s|%s" % (factory or "-", kind), [])
         rows.append(dict({p: round(float(peak.get(p, 0) or 0), 1) for p in POOLS}, seconds=round(seconds), at=int(time.time()),
                          **dict({"at_rest": True} if kind == "package" else {}, **({"zap_vm": True} if zap_vm else {}),
-                                **({"no_zap": True} if no_zap else {}))))
+                                **dict({"no_zap": True} if no_zap else {}, **({"makeup": makeup} if makeup else {})))))
         del rows[:-10]
         write_atomic(os.path.join(ledger_dir(), "costs.json"), json.dumps(c, indent=1))
 
@@ -14591,8 +14628,9 @@ def place_fits(cfg, t, acc, cap, r, running, taken, left_until):
             want = need_in(pool, n)
             if want and a["spoken_for"] + want > a["capacity"]:
                 unit = "" if pool == "cpu" else " MB"
-                why = "%s: it needs %.0f%s, and %.0f of %.0f%s are spoken for" % (
-                    POOL_WORDS[pool], want, unit, a["spoken_for"], a["capacity"], unit)
+                why = "%s: it needs %.0f%s, and %.0f of %.0f%s are spoken for (%.0f%s short)" % (
+                    POOL_WORDS[pool], want, unit, a["spoken_for"], a["capacity"], unit,
+                    a["spoken_for"] + want - a["capacity"], unit)
                 break
     if not why:
         return True, "it fits"
@@ -14657,8 +14695,9 @@ def place_decide(cfg, st, ticket_id, r):
             if any(n.values()):
                 running = running + [t]
         elif not starved and not for_a_name and t_now - t["enqueued"] > cfg["starve_sec"]:
-            starved = "%s %s has waited %d min: nothing overtakes it" % (
-                t["kind"], t.get("job") or t.get("name") or "", (t_now - t["enqueued"]) / 60)
+            # what that step itself waits for, so that a step held up behind it is told which room is short (#59)
+            starved = "%s %s has waited %d min: nothing overtakes it (it waits for %s)" % (
+                t["kind"], t.get("job") or t.get("name") or "", (t_now - t["enqueued"]) / 60, why)
     return False, "not in the line", pos
 
 
@@ -14768,14 +14807,17 @@ def stop_left_behind(r):
 
 
 def place_take(kind, job=None, factory=None, name=None, need=None, exclusive=(), folders=(), tie=None, max_wait=None,
-               on_wait=None, over=None, seq=None, no_zap=False):
+               on_wait=None, over=None, seq=None, no_zap=False, projects=(), ports=(), makeup=None):
     """Wait for a place on this machine and take it. need: what the step uses, when the caller knows; else what this
     kind of step used here before. exclusive: names only one running step may hold. max_wait: give up after this many
     seconds with PlaceWait, the place in the line kept for place_kept_sec, so that the same step (same factory, job,
     kind and name) asking again goes back to where it was; 0 asks once. tie: see place_alive. over: this is a heavy
     command of a package being built, and that is the package's own place (see place_decide). seq: where in the line
     it stands, when it goes on from a place it had (the next phase of a gate): ahead of every step that asked after.
-    no_zap: a gate's app phase that will not run ZAP (cost_expected)."""
+    no_zap: a gate's app phase that will not run ZAP (cost_expected). projects, ports: the compose projects and the
+    block of ports ([first, how many]) the step's containers are known by besides its folders (containers_of). makeup:
+    where the step's project commands run, "host" or "box" (step_makeup): it is measured, and counted, as a step of that
+    makeup only."""
     cfg = ledger_settings()
     t = dict(proc_me(), id=secrets.token_hex(6), kind=kind, job=job, factory=factory, name=name,
              exclusive=sorted(set(exclusive)), folders=sorted({os.path.realpath(f) for f in folders if f}),
@@ -14784,6 +14826,12 @@ def place_take(kind, job=None, factory=None, name=None, need=None, exclusive=(),
         t["over"] = over
     if no_zap:
         t["no_zap"] = True
+    if projects:
+        t["projects"] = sorted(set(projects))
+    if ports:
+        t["ports"] = [[int(b), int(w)] for b, w in ports]
+    if makeup:
+        t["makeup"] = makeup
     t0 = time.time()
     with ledger_lock():
         st = ledger_load()
@@ -14792,7 +14840,7 @@ def place_take(kind, job=None, factory=None, name=None, need=None, exclusive=(),
         if need:
             t["need"], t["need_source"] = {p: float(need.get(p, 0) or 0) for p in POOLS}, "given"
         else:
-            t["need"], t["need_source"] = cost_expected(cfg, factory, kind, no_zap)
+            t["need"], t["need_source"] = cost_expected(cfg, factory, kind, no_zap, makeup)
         same = [q for q in st["queue"] if q.get("kept_until") and (job or name) and
                 (q.get("factory"), q.get("job"), q["kind"], q.get("name")) == (factory, job, kind, name)]
         if same:  # the same step, back after it had to leave: its place and the time it has waited are still its own
@@ -14918,7 +14966,8 @@ def place_learn(lease, peak=None, cpu=None, samples=None):
         return  # nothing of it was seen (no container, no process of fx's): that is not the same as using nothing
     cost_learn(lease.get("factory"), lease["kind"], {"docker_mb": peak.get("docker_mb", 0), "host_mb": peak.get("host_mb", 0),
                                                     "cpu": cpu}, time.time() - (lease.get("started") or time.time()),
-               zap_vm=bool(lease.get("zap_vm")), no_zap=bool(lease.get("no_zap")) and not lease.get("zap_ran"))
+               zap_vm=bool(lease.get("zap_vm")), no_zap=bool(lease.get("no_zap")) and not lease.get("zap_ran"),
+               makeup=lease.get("makeup"))
 
 
 PROGRESS_FILE = "progress.json"
@@ -15099,6 +15148,41 @@ def waits_of(job, limit=3):
                         for w in longest]}
 
 
+def job_compose_projects(job):
+    """Every compose project fx names a stack of this job (compose_project_name): its own, and each repository's."""
+    if not (job or {}).get("id"):
+        return []
+    several = len(job_order(job)) > 1  # as app_env names them: a repository's name only in a job of several
+    repos = (set(job_order(job)) | ({job["repo"]} if isinstance(job.get("repo"), str) and job.get("repo") else set())) \
+        if several else set()
+    return sorted({compose_project_name(job["id"])} | {compose_project_name(job["id"], n) for n in repos})
+
+
+def job_port_blocks(ctx, job):
+    """The job's own block of ports, [[first, how many]], for finding the containers its steps start whatever they
+    are called (containers_of). Only a job's own: a package's or a candidate's stand-in (of) lies in, or next to,
+    another block."""
+    port = (job or {}).get("port")
+    if job.get("of") or not isinstance(port, int) or isinstance(port, bool) or port <= 0 or ctx is None:
+        return []
+    try:
+        return [[port, max(1, int(ports_step(ctx)))]]
+    except (AttributeError, KeyError, TypeError, ValueError):
+        return []
+
+
+def step_makeup(ctx, job=None):
+    """Where a step's project commands run, which is what is measured of it: "box" when this factory runs a job's
+    commands in a box in the sandbox VM (jobs_in_box), else "host". A step of no job (a selftest, fx run without
+    --job) runs here."""
+    try:
+        boxed = bool(job) and not str(job.get("id") or "").startswith("_") and not jobs_on_host_for_tests() \
+            and jobs_in_box(ctx)
+    except (AttributeError, KeyError, TypeError, ValueError):
+        boxed = False
+    return "box" if boxed else "host"
+
+
 @contextlib.contextmanager
 def step_place(ctx, kind, job=None, folders=None, exclusive=(), name=None, max_wait=None, need=None, over=None, seq=None,
                wait_all=False, noted_as=None, no_zap=False):
@@ -15116,9 +15200,14 @@ def step_place(ctx, kind, job=None, folders=None, exclusive=(), name=None, max_w
     def waiting(pos, why, secs):
         hint("%s waits for room on this machine (%d min so far, %d ahead): %s" % (who.strip(), secs / 60, pos, why))
 
+    # The job's stack is found by its compose project and its ports too, not only by its folders: on this machine's
+    # Docker a stack started from the factory's own stack/ folder, or one Docker Desktop (WSL2) mounts under a name of
+    # its own, mounts no folder of the clone, and a gate was measured at docker_mb 0 (#59).
     lease = place_take(kind, job=(job or {}).get("id"), factory=factory, name=name, need=need, exclusive=exclusive,
                        folders=folders, on_wait=waiting, over=over, seq=seq, no_zap=no_zap,
-                       max_wait=None if wait_all else max_wait if max_wait is not None else max_wait_asked())
+                       max_wait=None if wait_all else max_wait if max_wait is not None else max_wait_asked(),
+                       projects=job_compose_projects(job) if job else (), ports=job_port_blocks(ctx, job) if job else (),
+                       makeup=step_makeup(ctx, job) if ctx is not None else None)
     if job and ctx:
         wait_note(ctx, job, *(noted_as or (kind, name)), lease=lease)
     place = Place(lease)
@@ -15312,9 +15401,19 @@ def capacity_data(ctx=None):
         factory, _, kind = key.rpartition("|")
         seen = [x for x in seen or [] if isinstance(x, dict) and "seconds" in x and (kind != "package" or x.get("at_rest"))]
         if seen and (not mine or key.startswith(mine)):
-            need, source = cost_expected(cfg, factory, kind)
-            measured.setdefault(os.path.basename(factory) or "-", {})[kind] = dict(
-                nums(need), runs=len(seen), minutes=round(max(float(x.get("seconds", 0) or 0) for x in seen) / 60, 1))
+            # as a step of this factory is counted now: of the makeup its jobs run in (cost_expected), and a gate's app
+            # phase also as it is counted when it will not run ZAP
+            sandbox = factory_settings(factory).get("sandbox") if factory and factory != "-" else None
+            makeup = "box" if isinstance(sandbox, dict) and str(sandbox.get("jobs") or "").strip().lower() == "box" \
+                and not jobs_on_host_for_tests() else "host"
+            need, source = cost_expected(cfg, factory, kind, makeup=makeup)
+            row = dict(nums(need_abs(need, cap)), runs=len(seen), minutes=round(max(float(x.get("seconds", 0) or 0) for x in seen) / 60, 1),
+                       counted_from=source)
+            if any(x.get("no_zap") for x in seen):
+                row["without_zap"] = nums(need_abs(cost_expected(cfg, factory, kind, no_zap=True, makeup=makeup)[0], cap))
+            if any(x.get("makeup") for x in seen):
+                row["makeup"] = makeup
+            measured.setdefault(os.path.basename(factory) or "-", {})[kind] = row
     own = {k: v for k, v in cfg.items() if v != MACHINE_DEFAULTS[k]}
     host, docker = r["host"], r["docker"]
     res = {"ok": True,
