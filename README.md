@@ -1310,6 +1310,11 @@ stay `opus` there. To have them on Sonnet too, set both to `"sonnet"`, commit an
 - The VM's memory: one box per job at once (and per candidate or package). Its 6 GB held three small web
   jobs at once with room to spare (above); since 3.13 you choose it, from what fx measured (below).
 
+### Upgrading to 3.22.1: a ZAP tunnel that does not open no longer crashes
+
+- When the full ZAP scan's ssh tunnel into the sandbox VM does not open, fx falls back (the VM's gateway, or this
+  machine's Docker) with ssh's last line in the note, instead of crashing with "read of closed file" (#64).
+
 ### Upgrading to 3.22.0: package tests, clones kept on their commit, gates by measured room
 
 - `fx run --job <job> --repo <name> -- <cmd>` runs in that repository's clone, as `fx checks --repo` does (#56). Before,
