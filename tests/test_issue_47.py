@@ -19,6 +19,17 @@ from test_security import sh
 REAL_RMTREE = shutil.rmtree
 
 
+_NO_ROOT_DELETE = mock.patch.object(fx, "leftover_delete_as_root", lambda *a, **kw: False)
+
+
+def setUpModule():
+    _NO_ROOT_DELETE.start()  # these tests are about what stays: no Docker of this machine deletes it for them
+
+
+def tearDownModule():
+    _NO_ROOT_DELETE.stop()
+
+
 def keep_leftovers(path, ignore_errors=False, **kw):
     """rmtree as it goes for a folder holding a file of another user: what it may delete goes, the rest stays."""
     for root, dirs, files in os.walk(path, topdown=False):

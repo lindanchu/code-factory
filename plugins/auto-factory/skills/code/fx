@@ -1214,12 +1214,13 @@ def clone_present(wt):
 
 
 def clone_leftover_aside(wt):
-    """Free a clone's path of what a deletion left behind: deleted when it can be, else moved aside next to it (a
-    rename only needs the parent folder). Returns where it went, or None when nothing was left."""
+    """Free a clone's path of what a deletion left behind: deleted when it can be (by this machine's user, else as
+    root through a container, as it was written), else moved aside next to it (a rename only needs the parent folder).
+    Returns where it went, or None when nothing was left."""
     if not wt or not os.path.lexists(wt):
         return None
     shutil.rmtree(wt, ignore_errors=True)
-    if not os.path.lexists(wt):
+    if not os.path.lexists(wt) or leftover_delete_as_root(wt):
         return None
     aside = "%s.leftover-%s" % (wt.rstrip("/"), time.strftime("%Y%m%d-%H%M%S"))
     k = 1
@@ -1228,6 +1229,35 @@ def clone_leftover_aside(wt):
         aside = "%s.leftover-%s-%d" % (wt.rstrip("/"), time.strftime("%Y%m%d-%H%M%S"), k)
     os.rename(wt, aside)
     return aside
+
+
+LEFTOVER_MOUNT = "/fx-leftover-parent"
+
+
+def leftover_images():
+    """Images on this machine a leftover can be deleted with, the small shells first: nothing is pulled for it."""
+    names = [n for n in (try_out(["docker", "image", "ls", "--format", "{{.Repository}}:{{.Tag}}"], timeout=30) or ""
+                         ).split() if n and "<none>" not in n]
+    rank = lambda n: (0 if n.split("/")[-1].split(":")[0] in ("busybox", "alpine") else 1 if "alpine" in n else 2)
+    return sorted(dict.fromkeys(names), key=rank)
+
+
+def leftover_delete_as_root(wt, tries=3):
+    """Delete what a container left in a clone as another user (root, on a Linux or WSL Docker engine) the way it was
+    written: with a container, as root, from an image already on this machine (--pull=never, no network), mounting only
+    the clone's parent folder and removing only the clone's own name in it. True when the folder is gone."""
+    if os.environ.get("FACTORY_FAKE_MACHINE") or not shutil.which("docker"):
+        return False
+    parent, name = os.path.split(os.path.realpath(wt).rstrip("/"))
+    if not name or name in (".", "..") or "/" in name or not os.path.isdir(parent) or parent == "/":
+        return False
+    for img in leftover_images()[:tries]:
+        try_out(["docker", "run", "--rm", "--pull=never", "--network", "none", "--user", "0:0", "--entrypoint", "rm",
+                 "-v", "%s:%s" % (parent, LEFTOVER_MOUNT), img, "-rf", "--", "%s/%s" % (LEFTOVER_MOUNT, name)],
+                timeout=300)
+        if not os.path.lexists(wt):
+            return True
+    return False
 
 
 def unsaved_work(ctx, job, wt=None, repo=None):

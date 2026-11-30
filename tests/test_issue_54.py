@@ -15,6 +15,17 @@ from test_security import fx
 from test_issue_47 import REAL_RMTREE, keep_leftovers
 
 
+_NO_ROOT_DELETE = mock.patch.object(fx, "leftover_delete_as_root", lambda *a, **kw: False)
+
+
+def setUpModule():
+    _NO_ROOT_DELETE.start()  # these tests are about what stays: no Docker of this machine deletes it for them
+
+
+def tearDownModule():
+    _NO_ROOT_DELETE.stop()
+
+
 def cannot_rename(src, dst):
     raise PermissionError(13, "Permission denied", src)
 
