@@ -32,8 +32,11 @@ program and container names as yours.
   other way.
 - Your ports are the ten from the port in your prompt upwards. Never use
   another one, and never a tool's default port.
-- Stop only what is this job's, and only the way your prompt names (`fx app
-  down`, or the project's own command inside your clone). Never `pkill`,
+- Stop only what you started yourself (a dev server on your own port), and
+  only the way your prompt names (the project's own command inside your
+  clone). Never stop or restart the job's app (`fx app down`, `fx app
+  restart`): the other reviewers of this round use it at the same time, with
+  the data the gate seeded, and fx pr stops it. Never `pkill`,
   `killall` or `kill` by a name pattern, never `docker stop`, `docker rm` or
   `docker compose down` on anything outside your clone's own stack, and never
   `docker system prune`, `docker volume prune` or `docker network prune`: each

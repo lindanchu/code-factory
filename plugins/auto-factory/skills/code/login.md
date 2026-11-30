@@ -49,7 +49,8 @@ The two kinds are always kept apart, each with its own logic:
 - **With a job:** start its app (`fx app up <job>`), then try each way until its check answers 2xx:
   `fx login <job> --kind web|api --command '<command>' --header <header> --check <path> --role <role>`.
   Save it with `--save job` when the job's own change is what changed login (it then stays with the job until its
-  pull request is merged), otherwise with `--save factory`. Stop the app when you are done (`fx app down <job>`).
+  pull request is merged), otherwise with `--save factory`. Stop the app when you are done (`fx app down <job>`;
+  in a review round fx refuses while the reviewers still use it: leave it running then).
 - **At init:** no job runs yet. Start the base branch's app without one:
   `fx app up --selftest --repo <repo>` (it clones and sets up the repository and the apps it needs), then try each
   way on it exactly as above with `fx login --selftest --repo <repo> --kind ... --command ... --check ...`, and

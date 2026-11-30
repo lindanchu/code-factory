@@ -123,7 +123,8 @@ them when they run.
 With a job whose app runs (`fx app up <job>`): `fx permissions try <job>` calls every cell and prints what is not as
 the table says, the routes without a row and the rows without a route. A mismatch where the code is wrong is a
 finding, not yours to fix: keep the table as it should be and report it. Fix the technical part until every other
-line is gone. `fx app down <job>` when done. At init there is no app: fx selftest runs it on the base branch.
+line is gone. `fx app down <job>` when done (in a review round fx refuses while the reviewers still use it: leave it
+running). At init there is no app: fx selftest runs it on the base branch.
 
 ## No agents of your own
 
