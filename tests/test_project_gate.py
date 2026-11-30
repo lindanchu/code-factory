@@ -274,7 +274,7 @@ class AppOrderTest(AppsCase):
         raw = self.raw(job)
         self.assertEqual(raw["repos"]["be"]["role"], "run")
         self.commit_in(self.work(job, "fe"), "page.txt", "page\n")
-        self.addCleanup(self.fx, "app", "down", job)
+        self.addCleanup(self.fx, "app", "down", job, "--force")
         code, res = self.gate(job)
         self.assertEqual(code, 0, res)
         self.assertEqual(res["gate"], "PASS", self.checks_md(job))
@@ -311,8 +311,8 @@ class AppOrderTest(AppsCase):
         self.assertIn("## Repo: fe", sec)
         self.assertIn(":%d" % fe_port, sec)
         self.assertNotIn(":%d/" % be_port, sec)
-        # stopped in the reverse order
-        self.ok("app", "down", job)
+        # stopped in the reverse order (--force: the review round the gate opened still holds the app, #58)
+        self.ok("app", "down", job, "--force")
         self.assertEqual(slurp(self.order).split()[-2:], ["down-fe", "down-be"])
         self.assertFalse(os.path.exists(os.path.join(jd, "app-be.json")))
 
@@ -390,7 +390,7 @@ class RunCloneGateTest(AppsCase):
 
     def test_work_in_a_run_only_clone_fails_the_gate(self):
         job = self.job_for("fe")
-        self.addCleanup(self.fx, "app", "down", job)
+        self.addCleanup(self.fx, "app", "down", job, "--force")
         self.commit_in(self.work(job, "fe"), "page.txt", "page\n")
         write(os.path.join(self.work(job, "be"), "README.md"), "changed by mistake\n")
         code, res = self.gate(job)
