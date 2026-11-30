@@ -322,7 +322,8 @@ The rest:
   suppressions cannot be accepted. The older `{rule: reason}` still reads, but covers
   every file, also in later jobs, and `fx doctor` says so. Semgrep skips what
   `security.semgrep_exclude` names (default `node_modules`, `vendor`, `dist`, `build`
-  and minified files), except files the job itself adds or changes there, which are scanned
+  and minified files; package managers' caches such as `.pnpm-store` always), except files
+  the job itself adds or changes there, which are scanned
   anyway, at any size (a name without a slash matches at any depth, one with a slash from
   the top).
   Findings below high in test code are reported without blocking, and when the file only

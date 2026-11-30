@@ -430,7 +430,7 @@ class SecurityPerRepoTest(GateCase):
         calls = [json.loads(l) for l in open(os.path.join(self.tmp, "stub.log")) if '"semgrep"' in l]
         argv = {os.path.basename(c["cwd"]): c["argv"] for c in calls if c["tool"] == "semgrep" and "scan" in c["argv"]}
         excludes = {n: [a[i + 1] for i, x in enumerate(a) if x == "--exclude"] for n, a in argv.items()}
-        self.assertEqual(excludes["be"], ["legacy"])
+        self.assertEqual(excludes["be"], ["legacy"] + fx.PM_CACHE_DIRS)  # package managers' caches always (#61)
         self.assertIn("node_modules", excludes["fe"])
 
     def test_fx_security_scans_every_changed_repository(self):

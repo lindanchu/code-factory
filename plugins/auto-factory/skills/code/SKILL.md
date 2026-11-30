@@ -150,7 +150,11 @@ them to create a separate repository for the factory (for example
     sandbox VM killed processes for memory, or every failed test is a browser that
     crashed: `machine-short.json`); or, in box mode, the job's box lost its runtime (the VM
     restarted containerd or Sysbox under it: fx makes the box again, with the job's setup,
-    before the next run). The round does not count and no builder is
+    before the next run); or the job's clone was moved off the commit the round judged
+    (semgrep's baseline checkout that failed part way, or anything else that moved HEAD or
+    the branch): fx puts it back and says so, or says how to put it back by hand
+    (`next: stop`, for example a folder git cannot write such as a root-owned
+    `.pnpm-store`). The round does not count and no builder is
     needed: never spawn one for it. Tell the user what fx said. `next: gate` → run
     `fx gate <job>` again once; `next: pr` → nothing was pushed, run the same `fx pr`
     again once; `next: stop` → stop and wait for the user; `next: login` → **Scanner
