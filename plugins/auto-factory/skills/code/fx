@@ -21216,12 +21216,18 @@ def zap_vm_tunnel(addr, ports):
         ok = False
     if ok and proc.poll() is None:
         return proc, None
+    zap_vm_tunnel_close(proc, keep_stderr=True)  # ssh is over, so what it said can be read without waiting
+    try:
+        said = (proc.stderr.read() or b"").decode("utf-8", "replace").strip().splitlines()[-1:] \
+            if proc.stderr and not proc.stderr.closed else []
+    except (OSError, ValueError):
+        said = []
     zap_vm_tunnel_close(proc)
-    said = (proc.stderr.read() or b"").decode("utf-8", "replace").strip().splitlines()[-1:] if proc.stderr else []
     return None, "the tunnel into the VM did not open%s" % (": " + said[0][:200] if said else "")
 
 
-def zap_vm_tunnel_close(proc):
+def zap_vm_tunnel_close(proc, keep_stderr=False):
+    """Stop the tunnel's ssh. keep_stderr: leave its stderr open, for what it said to be read (#64)."""
     if proc is None:
         return
     if proc.poll() is None:
@@ -21231,7 +21237,7 @@ def zap_vm_tunnel_close(proc):
         except subprocess.TimeoutExpired:
             proc.kill()
             proc.wait()
-    if proc.stderr and not proc.stderr.closed:
+    if not keep_stderr and proc.stderr and not proc.stderr.closed:
         proc.stderr.close()
 
 
