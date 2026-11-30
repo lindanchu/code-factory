@@ -1310,6 +1310,33 @@ stay `opus` there. To have them on Sonnet too, set both to `"sonnet"`, commit an
 - The VM's memory: one box per job at once (and per candidate or package). Its 6 GB held three small web
   jobs at once with room to spare (above); since 3.13 you choose it, from what fx measured (below).
 
+### Upgrading to 3.22.0: package tests, clones kept on their commit, gates by measured room
+
+- `fx run --job <job> --repo <name> -- <cmd>` runs in that repository's clone, as `fx checks --repo` does (#56). Before,
+  `--repo` was read as `--report`: the command ran in the first repository, then fx crashed with `FileNotFoundError: ''`.
+- A package builder that cannot run one test (the program is missing and the checks script has no stages) ends
+  `STATUS: READY` with "tests not run"; the integrator's `fx checks` runs them (#55). fx's answers name
+  `fx checks <job> --wp <id> --only <stage>` for scripts with stages, and `fx run` on the host answers at once (exit 127)
+  when a script's interpreter is missing (`vendor/bin/phpunit` without php). Stages in the checks scripts remain the
+  project's job (init.md, "Stages").
+- Package clones and the API scan's copy fetch from the job's partial clone again after a large base merge: fx first
+  downloads, from the repository's remote, only the objects that fetch needs (#57).
+- When semgrep's baseline scan leaves the job's clone on another commit, fx puts it back and the round is void, not a
+  job failure; if it cannot (a root-owned `.pnpm-store`), it stops with the commands to run. Every gate round checks the
+  clone is still on the commit it judged, and semgrep always skips package-manager caches (#61).
+- Jobs store: fx's own hashes in job.json (`secret_reset_to`, gate inputs such as `repo:<sha>`) no longer count as
+  secrets, so `fx pr` backs those jobs up again; a token pasted into notes is still caught (#58).
+- During a review round, `fx app down|restart <job>` is refused while a reviewer has no review file yet (`--force`
+  when none runs); `fx pr` stops the app. `fx logic ctx --split` writes one prompt per file,
+  `logic-writer-<module>.split-<feature>.md` (#58).
+- A gate's step now counts the job's own containers by its compose project (`factory_<job>`) and ports, so a stack
+  started from the factory's `ops/` or under Docker Desktop on WSL2 is no longer measured at 0 MB: the first gates
+  after the upgrade may be counted higher and more truly. Measurements are kept per makeup (jobs on the host or in
+  boxes); older ones count only until the first new one of that kind. A waiting step says which room is short and by
+  how much (#59).
+- What a container left as root in a clone is deleted as root through a container from an image already on the
+  machine before the clone is moved aside (#62; #60 was fixed in 3.18.1 and 3.21.0).
+
 ### Upgrading to 3.21.0: ZAP in a job's gate is asked per job
 
 - `security.zap_gate` gains `"ask"`, which is now what a missing key means. When a job starts, the skill asks together
