@@ -338,7 +338,7 @@ def git(args, cwd, check=True):
 
 
 def write_atomic(path, text):
-    d = os.path.dirname(path)
+    d = os.path.dirname(path) or "."  # a bare file name is in the current folder
     os.makedirs(d, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=d, prefix=".tmp-")
     with os.fdopen(fd, "w", encoding="utf-8", errors="backslashreplace") as f:
@@ -3824,7 +3824,11 @@ def cmd_ctx(ctx, a):
             lines.append("Heavy commands (the tests of the files you own, a build, a browser run): `%s run --job %s%s -- "
                          "<command>`, never the bare command. %s. Run the tests that cover your own files, not the whole "
                          "suite: the checks script runs once for the whole job, when every package is merged, and fx does "
-                         "not run it for a package" % (FX_CMD, job["id"], which, turn))
+                         "not run it for a package. Tests that need the script's own setup, or a runtime only its "
+                         "containers have: `%s checks %s%s --only <stage> -- <the runner's arguments>` (testing.md names "
+                         "the stages). When neither can run one test (fx says so), the package is still done: STATUS: "
+                         "READY with \"tests not run\" and why in the report, never BLOCKED for it" % (
+                             FX_CMD, job["id"], which, turn, FX_CMD, job["id"], which))
             lines.append("Install: `%s run --job %s%s --install -- <the install command>` adds or upgrades a dependency; "
                          "only this command reaches the package registries, every other one has no internet" % (
                              FX_CMD, job["id"], which))
@@ -3845,7 +3849,11 @@ def cmd_ctx(ctx, a):
                 lines.append("Several repositories change: run it once for each, with `--repo <name>` (%s), each in that "
                              "repository's clone" % ", ".join(job_names(job, "change")))
             lines.append("Heavy commands (a whole test suite, a build, a browser run): `%s run --job %s%s -- <command>`, "
-                         "never the bare command. %s" % (FX_CMD, job["id"], which, turn))
+                         "never the bare command. %s%s" % (
+                             FX_CMD, job["id"], which, turn,
+                             ". It runs in the clone of %s; add `--repo <name>` for another repository's (%s)" % (
+                                 job_primary(job), ", ".join(job_names(job, "change")))
+                             if len(job_names(job, "change")) > 1 else ""))
         if agent == "builder":
             lines.append("Install: `%s run --job %s%s --install -- <the install command>` adds or upgrades a dependency; "
                          "only this command reaches the package registries, every other one has no internet" % (
@@ -6951,8 +6959,9 @@ def checks_only(ctx, job, a, args, who=None):
                  "run the whole script with `%s checks %s` sparingly, with your fixes batched per run" % (FX_CMD, job["id"]))
         raise FxError("%s does not run single stages yet (it never reads %s), so --only cannot work: %s; say in your "
                       "report that single tests could not be run and that test-first was not observed, and ask the "
-                      "person to let /auto-factory:code init add stages (init.md, \"Stages\")" % (
-                          os.path.relpath(script, settings_root(ctx)), ONLY_STAGE_VAR, after),
+                      "person to let /auto-factory:code init add stages (init.md, \"Stages\")%s" % (
+                          os.path.relpath(script, settings_root(ctx)), ONLY_STAGE_VAR, after,
+                          PACKAGE_TESTS_NOT_RUN if a.wp else ""),
                       code=3, extra={"next": "checks" if not a.wp else "report-no-single-test"})
     local_files_fill(ctx, who)
     jd = ctx.job_dir(job["id"])
@@ -7333,13 +7342,17 @@ def runs_checks_script(ctx, job, cmd, cwd):
     return False
 
 
-def checks_script_refusal(job, wp=None, cand=None):
+def checks_script_refusal(job, wp=None, cand=None, repo=None):
     """One sentence for an agent that ran the checks script through fx run."""
     if wp:
         return FxError("a package tests the files it owns: the whole checks script runs once for the job, when every package "
-                       "is merged (the integrator runs `%s checks %s`), so it is not run for package %s"
-                       % (FX_CMD, shlex.quote(job["id"]), wp), extra={"next": "test your own files"})
-    then = "%s checks %s%s" % (FX_CMD, shlex.quote(job["id"]), " --candidate %d" % cand if cand else "")
+                       "is merged (the integrator runs `%s checks %s`), so it is not run for package %s. Run the tests "
+                       "of your own files with `%s run --job %s --wp %s -- <command>`, or, when they need the script's "
+                       "containers, `%s checks %s --wp %s --only <stage> -- <the runner's arguments>`"
+                       % (FX_CMD, shlex.quote(job["id"]), wp, FX_CMD, shlex.quote(job["id"]), shlex.quote(wp), FX_CMD,
+                          shlex.quote(job["id"]), shlex.quote(wp)), extra={"next": "test your own files"})
+    then = "%s checks %s%s%s" % (FX_CMD, shlex.quote(job["id"]), " --candidate %d" % cand if cand else "",
+                                 " --repo %s" % shlex.quote(repo) if repo else "")
     return FxError("the checks script runs through `%s`: fx then keeps the result for the commit, and the gate does not run "
                    "the script again on a commit that passed" % then, extra={"next": "checks", "then": then})
 
@@ -15226,40 +15239,67 @@ def cmd_capacity(ctx, a):
 # runs one test: a stage of its checks script (fx checks --only), the script's `run` stage for any command in its
 # container, or, when the script has no stages, what the builder does instead.
 
+# A package's builder that cannot run one test has still finished its package: the tests run at integration.
+PACKAGE_TESTS_NOT_RUN = (". This is not a reason to stop: finish the package and end your report with STATUS: READY, "
+                         "with \"tests not run\" and why in it (STATUS: BLOCKED is for what a human must fix)")
 RUN_STAGE = "run"  # a checks script's stage that runs FACTORY_TEST_ARGS as a command in its own container (init.md, Stages)
 RUN_PROBE = ("fx-run-found", "fx-run-missing")
 SCRIPT_STAGE_RE = re.compile(r"::fx-stage[ \t]+([A-Za-z0-9_.:/-]{1,60})")
 
 
+def script_interpreter(path):
+    """The program a script's first line (#!) starts: `#!/usr/bin/env php` → php, `#!/bin/sh` → /bin/sh; else None."""
+    try:
+        with open(path, "rb") as f:
+            line = f.readline(512)
+    except OSError:
+        return None
+    if not line.startswith(b"#!"):
+        return None
+    words = line[2:].decode("utf-8", "replace").split()
+    if words and os.path.basename(words[0]) == "env":
+        words = [w for w in words[1:] if not w.startswith("-") and not re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", w)]
+    return words[0] if words else None
+
+
 def run_program_missing(box, prog, cwd, env, ctx=None):
-    """Whether the program a command starts is missing where the command runs: True only when that is sure. In the box
-    a bare name is looked up as the command's own login shell would (`command -v`); a path is left alone there (the
-    clone's files go in only when the command runs). On this machine: the path from the command's folder, or a name on
-    the command's PATH, and a name not there is looked up once more in a login shell (the user's profile may add nvm's
-    or pyenv's folders), so no command that would start is refused. An assignment (`FOO=1 cmd`) and a probe that fails
-    say nothing."""
+    """The program a command starts when it is missing where the command runs (only when that is sure), else False. In
+    the box a bare name is looked up as the command's own login shell would (`command -v`); a path is left alone there
+    (the clone's files go in only when the command runs). On this machine: the path from the command's folder, and the
+    program its first line starts when it is a script (vendor/bin/phpunit starts php: a clone that has the file still
+    has no php), or a name on the command's PATH, and a name not there is looked up once more in a login shell (the
+    user's profile may add nvm's or pyenv's folders), so no command that would start is refused. An assignment
+    (`FOO=1 cmd`) and a probe that fails say nothing."""
     if not prog or re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", prog):
         return False
-    probe = "command -v -- %s >/dev/null 2>&1 && echo %s || echo %s" % ((shlex.quote(prog),) + RUN_PROBE)
     if box:
         if "/" in prog:
             return False
+        probe = "command -v -- %s >/dev/null 2>&1 && echo %s || echo %s" % ((shlex.quote(prog),) + RUN_PROBE)
         try:
             words = vm_text(vm_run(box_argv(box, probe, cwd, env), data=b"", timeout=120)).split()
         except (OSError, subprocess.TimeoutExpired):
             return False
-        return RUN_PROBE[1] in words and RUN_PROBE[0] not in words
+        return prog if RUN_PROBE[1] in words and RUN_PROBE[0] not in words else False
     if "/" in prog:
         path = os.path.join(cwd or os.getcwd(), prog)
-        return not (os.path.isfile(path) and os.access(path, os.X_OK))
+        if not (os.path.isfile(path) and os.access(path, os.X_OK)):
+            return prog
+        inter = script_interpreter(path)
+        if not inter:
+            return False
+        if "/" in inter:
+            return inter if not (os.path.isfile(inter) and os.access(inter, os.X_OK)) else False
+        prog = inter  # a name: looked up as any other below
     env = os.environ if env is None else env
     if shutil.which(prog, path=env.get("PATH", os.defpath)):
         return False
+    probe = "command -v -- %s >/dev/null 2>&1 && echo %s || echo %s" % ((shlex.quote(prog),) + RUN_PROBE)
     try:
         words = (run(login_shell(ctx, probe, env), cwd=cwd, check=False, env=dict(env), timeout=60).stdout or "").split()
     except (OSError, subprocess.TimeoutExpired):
         return False
-    return RUN_PROBE[1] in words and RUN_PROBE[0] not in words
+    return prog if RUN_PROBE[1] in words and RUN_PROBE[0] not in words else False
 
 
 def script_stages(text):
@@ -15271,28 +15311,35 @@ def script_stages(text):
     return seen
 
 
-def run_missing_refusal(ctx, job, a, cmd, box):
+def run_missing_refusal(ctx, job, a, cmd, box, missing=None):
     """fx run's answer, before any waiting, when the program is not where the command would run: which supported way
-    runs it for this repository."""
-    prog, where = cmd[0], "the job's box" if box else "this machine"
-    head = "%s is not found in %s, where this command would run: nothing was run, and it did not wait for room" % (
-        prog, where)
+    runs it for this repository (the one --repo names, or a package's). missing: the program that is not there, when
+    it is not the command's own (the interpreter a script starts)."""
+    prog, where = missing if isinstance(missing, str) else cmd[0], "the job's box" if box else "this machine"
+    head = "%s%s is not found in %s, where this command would run: nothing was run, and it did not wait for room" % (
+        prog, " (which %s starts)" % cmd[0] if prog != cmd[0] else "", where)
     if not job:
         return FxError(head, code=127, extra={"next": "fix the command"})
-    text = ""
+    text, repo = "", None
     try:
         rctx, view = ctx, job
         if a.wp:
             n = ((job.get("split") or {}).get("packages") or {}).get(a.wp, {}).get("repo") or job_primary(job)
             if len(job_order(job)) > 1 and n:
                 rctx, view = repo_ctx(ctx, n), dict(job, repo=n)
+        else:
+            # fx checks needs --repo when the job changes several: the one this command ran for (the first by default)
+            repo = getattr(a, "repo_name", None) or (job_primary(job) if len(job_names(job, "change")) > 1 else None)
+            if repo:
+                rctx, view = repo_ctx(ctx, repo), dict(job, repo=repo)
         script = checks_script(rctx, view)
         text = read(script, "") or ""
         rel = os.path.relpath(script, settings_root(rctx))
     except Exception:  # noqa: BLE001
         rel = "the checks script"
-    flags = "%s%s" % (" --wp %s" % shlex.quote(a.wp) if a.wp else "",
-                      " --candidate %d" % a.candidate if a.candidate else "")
+    flags = "%s%s%s" % (" --wp %s" % shlex.quote(a.wp) if a.wp else "",
+                        " --candidate %d" % a.candidate if a.candidate else "",
+                        " --repo %s" % shlex.quote(repo) if repo else "")
     base = "%s checks %s%s" % (FX_CMD, shlex.quote(job["id"]), flags)
     stages = script_stages(text)
     extra = {"missing": prog, "checks_script": rel, "stages": stages}
@@ -15307,12 +15354,12 @@ def run_missing_refusal(ctx, job, a, cmd, box):
                            head, rel, then, ", ".join(stages) or "see the script"),
                        code=127, extra=dict(extra, next="checks-only", then=then))
     after = ("the integrator runs the whole script once every package is merged" if a.wp else
-             "run the whole `%s checks %s` sparingly, with your fixes batched per run" % (FX_CMD, shlex.quote(job["id"])))
+             "run the whole `%s` sparingly, with your fixes batched per run" % base)
     return FxError("%s. %s has no stages (it never reads %s), so `fx checks --only` cannot run one test either: no "
                    "supported way runs one test of this repository. Do not start the project's containers yourself; %s, "
                    "say in your report that single tests could not be run and that test-first was not observed, and "
-                   "that /auto-factory:code init should add stages to the script (init.md, \"Stages\")" % (
-                       head, rel, ONLY_STAGE_VAR, after),
+                   "that /auto-factory:code init should add stages to the script (init.md, \"Stages\")%s" % (
+                       head, rel, ONLY_STAGE_VAR, after, PACKAGE_TESTS_NOT_RUN if a.wp else ""),
                    code=127, extra=dict(extra, next="report-no-single-test"))
 
 
@@ -15329,31 +15376,49 @@ def cmd_run(ctx, a):
     if not cmd:
         raise FxError("give the command after --, like: fx run <job> -- npm test", code=3)
     job, cwd, env, folders, held = None, None, None, [], None
+    name = getattr(a, "repo_name", None)
+    if name and not a.job:
+        raise FxError("--repo names a repository of a job: fx run --job <job> --repo <name> -- <command>", code=3)
     if a.job:
         if not ctx or not ctx.cfg:
             raise FxError("a job needs its factory repository: run this from there, or leave the job out", code=3)
         job = ctx.load(a.job)
-        who = job
+        who, view = job, job  # view: the job as its checks script is looked up for (that repository's)
         if a.wp:
-            if a.wp not in ((job.get("split") or {}).get("packages") or {}):
+            pk = ((job.get("split") or {}).get("packages") or {}).get(a.wp)
+            if not pk:
                 raise FxError("no package %s in %s" % (a.wp, job["id"]))
+            mine = package_repo(pk, job_names(job, "change"))
+            if name and name != mine:
+                raise FxError("package %s is of %s, not %s: its commands run in its own clone, so leave --repo out"
+                              % (a.wp, mine, name), code=3)
             who = wp_pseudo_job(ctx, job, a.wp)
-            held = job["split"]["packages"][a.wp].get("place")
+            view = dict(job, repo=mine) if mine else job
+            held = pk.get("place")
         elif a.candidate:
             who = candidate_job(ctx, job, a.candidate)
+        if name and not a.wp:
+            # A job of several repositories: that repository's clone (the job's, or the candidate's), as fx checks --repo
+            changed = job_names(job, "change")
+            if name not in changed:
+                raise FxError("%s is not a repository this job changes (%s)" % (name, ", ".join(changed) or "none yet"),
+                              code=3)
+            who = repo_view(ctx, who, name)
+            view = repo_view(ctx, job, name)
         cwd = who["worktree"]
-        if not os.path.isdir(cwd):
+        if not os.path.isdir(cwd or ""):
             raise FxError("the clone %s is missing" % cwd, code=3)
-        if runs_checks_script(ctx, job, cmd, cwd):
-            raise checks_script_refusal(job, a.wp, a.candidate)
+        if runs_checks_script(ctx, view, cmd, cwd):
+            raise checks_script_refusal(job, a.wp, a.candidate, name)
         env = checks_env(ctx, who)
         folders = [cwd, ctx.job_dir(job["id"])]
     elif getattr(a, "install", False):
         raise FxError("--install is for a job's box: fx run --job <job> --install -- <the install command>", code=3)
     # A job's command runs in its box (decision J1); an install there is the only one with the registries (J2).
     box = job_box_of(ctx, who, setup=not getattr(a, "install", False)) if job else None
-    if run_program_missing(box, cmd[0], cwd, env, ctx):  # before the line: no wait for a command that cannot start
-        raise run_missing_refusal(ctx, job, a, cmd, box)
+    missing = run_program_missing(box, cmd[0], cwd, env, ctx)
+    if missing:  # before the line: no wait for a command that cannot start
+        raise run_missing_refusal(ctx, job, a, cmd, box, missing)
     name = None if job else (a.name or os.path.basename(cmd[0]))
     with ledger_lock():
         st = ledger_load()
@@ -34001,6 +34066,8 @@ def build_parser():
     s.add_argument("--job", help="run it in this job's clone, with its port, database name and id")
     s.add_argument("--wp", help="with --job: in this package's clone")
     s.add_argument("--candidate", type=int, help="with --job: in this candidate's clone")
+    s.add_argument("--repo", dest="repo_name", metavar="NAME", help="with --job, a job of several repositories: in this "
+                   "repository's clone (default: the first it changes)")
     s.add_argument("--kind", help="what it is, like tests or build: the next one is counted at what this one used")
     s.add_argument("--need", help="what it uses, when known: docker_mb=2000,host_mb=500,cpu=2")
     s.add_argument("--wait", type=float, metavar="SEC", help="how long to wait for room before answering `next: wait`")
