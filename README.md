@@ -1310,6 +1310,31 @@ stay `opus` there. To have them on Sonnet too, set both to `"sonnet"`, commit an
 - The VM's memory: one box per job at once (and per candidate or package). Its 6 GB held three small web
   jobs at once with room to spare (above); since 3.13 you choose it, from what fx measured (below).
 
+### Upgrading to 3.24.0: the design system first, accessibility a person accepted, ZAP that fits the VM
+
+- **The design system first.** The spec writer compares the design with the design system's components and tokens,
+  writes each difference and the person's decision in the job's `design-vs-ds.md` (asked, never decided silently),
+  and fx puts it in the pull request, so testers do not report the design system's look as a bug. The builder uses
+  components as they are and never restyles their insides from a screen; the gate names every rule a job adds that
+  reaches inside a child component (`:deep`, `::v-deep`, `>>>`, `/deep/`, `::ng-deep`, `:global`) and every change to
+  the design system's own files (new `ui_checks.ds_paths`), for the UI reviewer, who blocks it, and the approver.
+  It never fails a round by itself. Set `ui_checks.ds_paths` in each UI repository's entry.
+- **Accessibility a person accepted.** `fx override <job> --accept <axe rule id> --path <screen or selector>` now
+  lifts a UI-check accessibility block for that job (it is reported as a note with the reason); the builder brings
+  its evidence for a wrong one and stops for a person.
+- **ZAP that fits the VM.** A full scan of a web app runs at most 4 scanner threads per host (DOM XSS opens a browser
+  per thread); `security.zap_threads` and `security.zap_disable_rules` (such as `["40026"]`) set it otherwise. When
+  the VM runs out of memory in a rule that drives browsers, fx names those settings instead of a bigger VM.
+- **A backend that is not the project's**: add it as a repository with an `app.up`, named in the front end's
+  `app.needs` (init.md); a spec whose API no app of the job serves says it was not tested against a real API, and the
+  approver tells the person.
+- `fx checks` fails at once on a protected or frozen file the job changed, as the gate would, without running the
+  script. `fx ui <job> --wp <package>` runs a split-build package's UI check on its own clone and ports.
+- `fx init --repo` turning one repository into several moves `stack/permissions.json` (and open jobs' own files) to
+  the first repository's name and prefixes plain code citations in `knowledge/` and `logic/` that name its files.
+- Any clone fx makes (audit-scan, selftest, the login stack, reviews) first frees its path of an earlier run's
+  root-owned leftovers (deleted through a container, else moved to `<work>/_trash`).
+
 ### Upgrading to 3.23.0: design packages on a design site, clones a container wrote into
 
 - A ticket that links its design on a design site (no attached zip; `<site>/<platform>/features/<name>/spec.md` and

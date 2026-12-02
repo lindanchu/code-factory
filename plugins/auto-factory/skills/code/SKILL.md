@@ -1240,7 +1240,10 @@ only for that job:
 `python3 ${CLAUDE_SKILL_DIR}/fx override <job> --accept <rule id from security.md> --path "<glob>" --reason "<why>"`
 or `fx override <job> --unprotect <test file>` (both can be given, `--unprotect`
 several times; with several repositories, `--unprotect <repo>:<test file>` limits it
-to one, and each repository's own `protected_paths` count). A finding of the tool
+to one, and each repository's own `protected_paths` count). An accessibility violation of
+the UI check is accepted the same way: `--accept <axe rule id, such as color-contrast>`
+with `--path` the screen (the check's page or step name) or the selector fx printed; the
+UI check then reports it as a note with the reason. A finding of the tool
 `fx suppressions` cannot be accepted this way (fx refuses it): only
 `security.allow_suppressions` allows suppressions, for the whole factory; otherwise the
 builder takes the suppression out. The first run writes nothing: it prints `would_allow` and a `confirm`

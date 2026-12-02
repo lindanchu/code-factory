@@ -584,7 +584,15 @@ gate starts the apps a job needs in that order, each changed repository's from t
 job's clone and any other from its base branch, and gives each one
 `FACTORY_URL_<NAME>` (upper case, `-` as `_`) of every app started before it and of
 itself, and all of them as JSON `{name: URL}` in `FACTORY_APP_URLS`;
-`fx doctor` fails on a cycle or an unknown name in `app.needs`. If the project compares
+`fx doctor` fails on a cycle or an unknown name in `app.needs`. **A backend that is
+not the project's** (a front end calls an API kept in another repository the team
+does not change here): add it as a repository too (`fx init --repo <name>=<git URL>`)
+with an `app.up` that starts its containers, and name it in the front end's
+`app.needs`. A job that does not change it runs it from its base branch, as a
+run-only clone: the gate, the builder's checks and the reviewers then reach the real
+API, through fx, never through the session's own `docker`. Make sure that backend
+accepts the job's origin (CORS on `{url:<front end>}`, any port), or the calls fail
+in the browser. If the project compares
 screenshots with reference images, ask with AskUserQuestion where they are kept:
 in git, or on S3 (`(Recommended)` once they weigh more than a few MB, because
 PNGs barely compress and every version stays in the history). For S3, ask which
@@ -608,6 +616,13 @@ auto test repository (made by a separate auto test tool; this plugin has none), 
 measured against the design package with its thresholds and its way of reading each screen (**The design,
 measured**). When it has none yet, leave the setting empty and say that screens are compared with the design by eye
 until it exists.
+
+**Design system.** When a repository has a UI built on a design system (its own component folder, a library the
+team keeps), set `ui_checks.ds_paths` in its entry to the globs of that folder. The gate then names a change to those
+files and every style rule a job adds that reaches inside a child component (`:deep(...)`, `::v-deep`, `>>>`,
+`/deep/`, `::ng-deep`, `:global(...)`), for the UI reviewer and the approver; it never fails a round by itself.
+Write in the repository's `ui.md` which components and tokens the design system has and where its Gallery is: the
+spec writer compares the design with it.
 
 **Design site.** Ask, in plain words, whether the design team publishes its packages to a design site (a static site
 whose links tickets carry, `<site>/<platform>/features/<name>/spec.md` and the like, instead of an attached zip). When

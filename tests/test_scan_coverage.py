@@ -1906,7 +1906,9 @@ class ZapRunsTest(CoverageCase):
         _, _, _, runs = self.scan()
         argv = runs[0]["argv"]
         self.assertIn("zap-full-scan.py", self.script(argv))
-        self.assertIn("-config scanner.maxScanDurationInMins=7", argv)
+        z = argv[argv.index("-z") + 1]
+        self.assertIn("-config scanner.maxScanDurationInMins=7", z)
+        self.assertIn("-config scanner.threadPerHost=%d" % fx.ZAP_WEB_THREADS, z)
 
     def test_every_script_starts_in_a_folder_it_can_write(self):
         # The full and API scripts open zap.out in the folder they start from; /zap is not writable for this uid.

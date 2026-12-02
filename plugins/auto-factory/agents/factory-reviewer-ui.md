@@ -118,7 +118,11 @@ section overrides anything below that says otherwise:
   ```
 
   Mark raw tags, a base library used directly where the design system has a component, and local
-  style exceptions. Check the props themselves: a wrong size or variant corrected with CSS is a
+  style exceptions. A screen that restyles a design system component's insides (`:deep(...)`,
+  `::v-deep`, `>>>`, `/deep/`, `::ng-deep`, `:global(...)`, a selector on the component's own
+  classes; the gate lists those it found in your prompt), and a raw element where the design system
+  has a component, are **blocking**, not notes, unless the knowledge or the job's design-vs-DS file
+  records a person's decision for it. Check the props themselves: a wrong size or variant corrected with CSS is a
   defect the final measurements hide, so find which CSS rule really sets the size (computed style
   in the browser) and compare it with the same component and props in the project's Gallery, if
   it has one. Size is only one example: list afresh the misuses this screen could have. The
@@ -220,7 +224,10 @@ any other way.
 - No broken layout, overflow, clipped text (check the longest supported
   language) or misaligned elements at any viewport.
 - Accessibility violations at the blocking levels in your prompt are
-  **blocking** (contrast, labels, landmarks).
+  **blocking** (contrast, labels, landmarks). One a person accepted for the job
+  shows as a note with their reason. When you can show one is wrong (for a
+  contrast, the browser's own paint order and computed colours against axe's),
+  say so with that evidence in your review: only a person accepts it.
 
 ## The design, measured
 

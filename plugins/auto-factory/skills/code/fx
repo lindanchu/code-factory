@@ -1182,8 +1182,17 @@ def clone_size_learn(ctx, path):
 def clone_project(ctx, dest, bare=False, depth=None, branch=None, full=False, url=None, repo=None):
     """A fresh clone of one of the project's repositories at dest (replacing whatever was there); full: every file of
     every commit; url: a repository given by its URL, for a review."""
-    if os.path.exists(dest):
-        shutil.rmtree(dest, ignore_errors=True)
+    if os.path.lexists(dest):
+        # an earlier one's, with what a container wrote into it as root (an audit-scan stopped, a selftest's setup):
+        # deleted that way, else moved to <work>/_trash, so that it never blocks this clone
+        try:
+            aside = clone_leftover_aside(dest, os.path.join(ctx.work, TRASH_DIR))
+        except OSError as err:
+            raise FxError("%s is left from an earlier run and holds files this user cannot delete or move (%s): run sudo "
+                          "rm -rf %s, then this again" % (dest, err, shlex.quote(dest)), code=3)
+        if aside:
+            hint("%s held files this user cannot delete (written by a container as another user): moved to %s; delete "
+                 "them as that user (sudo rm -rf), fx doctor names them" % (dest, aside))
     if not bare and not depth:  # the clones that get dependencies installed into them
         why = disk_refusal(ctx)
         if why:
@@ -2646,6 +2655,7 @@ def cmd_init(ctx, a):
             repos[0]["base_branch"] = base
     elif not old_form:
         repos = [dict(r) for r in cfg.get("repos") or [] if isinstance(r, dict)]
+    had = [r.get("name") for r in repos]  # one that becomes several: its files take its name (init_split_one)
     added, heads_of = [], {}
     for name, given, shorthand in wanted:
         url = project_remote_url(ctx, given, notes)
@@ -2760,6 +2770,8 @@ def cmd_init(ctx, a):
     ctx.load_config(True)
     if ctx.repo_problems:
         notes += ctx.repo_problems
+    split_left = init_split_one(ctx, had[0], notes, moved) if len(had) == 1 and len(ctx.repos) > 1 and \
+        had[0] in ctx.repo_names() else []
 
     # Each repository's checks script and knowledge folder; the shared knowledge and logic/.
     for r in ctx.repos:
@@ -2843,8 +2855,12 @@ def cmd_init(ctx, a):
            "repos": rows, "added": added, "converted": bool(converting), "moved": moved, "work_dir": ctx.work,
            "created": created, "imported": imported, "gitignore_added": ignored, "knowledge_dir": kd,
            "local_settings": path, "version": VERSION, "notes": notes,
-           "next": "fill each repository's checks/<repo>.sh and entry in factory.json, then doctor; commit the "
-                   "factory repository",
+           "next": ("%s; then " % "; ".join(split_left) if split_left else "") +
+                   "fill each repository's checks/<repo>.sh and entry in factory.json, then doctor; commit the "
+                   "factory repository" + ("" if len(had) != 1 or len(ctx.repos) <= 1 else
+                                           ". fx new refuses jobs until `%s knowledge check`, `%s logic check` and "
+                                           "`%s permissions check` are clean: what this factory had of %s now names it"
+                                           % (FX_CMD, FX_CMD, FX_CMD, had[0])),
            "note": "start a new Claude Code conversation afterwards so the new settings take effect"}
     if len(rows) == 1:  # a project of one repository: the single keys of before too
         res.update(project_url=rows[0]["url"], has_commits=rows[0]["has_commits"], greenfield=rows[0]["greenfield"],
@@ -3809,7 +3825,8 @@ def lane_stub(ctx, job, agent):
         write_atomic(os.path.join(jd, "plan.md"), "PLAN: SINGLE\n\nOne builder: the light lane left the planner out.\n")
         return "plan.md"
     if agent == "approver":
-        if job.get("flags") or job.get("security_missed") or job.get("needs_human") or job.get("rounds_human"):
+        if job.get("flags") or job.get("security_missed") or job.get("needs_human") or job.get("rounds_human") or \
+                job.get("ds_flags"):
             return None  # what a human must look at is never waved through
         write_atomic(os.path.join(jd, "decision.md"), "APPROVE\n\n## Why\nThe light lane left the approver out: "
                      "the gate passed, and the diff stayed within the light lane's rules.\n\n%s\n"
@@ -3935,6 +3952,10 @@ def cmd_ctx(ctx, a):
         lines.append("Tests: write the spec's Test data scenario; cases written as failing tests before the code: "
                      "%s; e2e tests committed to the repo: %s" % (", ".join(tf) or "none",
                                                                   ctx.c("tests.commit_e2e", "if-present")))
+    if agent in ("ui", "approver") and job.get("ds_flags"):
+        lines.append("Design system, from the last gate (each one blocks unless the knowledge records a person's "
+                     "decision for it; a screen uses the design system's components as they are): %s"
+                     % "; ".join(job["ds_flags"][:15]))
     if agent == "approver" and job.get("rounds_human"):
         lines.append("Gate rounds a human gave back as the factory's failures, not the code's (fx rounds; read those "
                      "rounds' checks.md and judge whether the code had a part in them): %s" % "; ".join(
@@ -3944,6 +3965,13 @@ def cmd_ctx(ctx, a):
         lines.append("Security standard: %s level %s; tag findings with %s" % (
             "OWASP ASVS 5.0", ctx.c("security.asvs_level", "L2"),
             ", ".join(x for x in (ctx.c("security.standards") or []) if "ASVS" not in x) or "OWASP Top 10 and CWE"))
+    if agent == "spec" and design_packages((job.get("design") or {}).get("dir")):
+        lines.append("Design vs design system: %s (write it when the project has a design system: each part the design "
+                     "draws otherwise than the component or token it maps to, and what the person decided)"
+                     % os.path.join(jd, DESIGN_VS_DS))
+    elif agent in ("builder", "ui", "approver") and os.path.isfile(os.path.join(jd, DESIGN_VS_DS)):
+        lines.append("Design vs design system, as decided with the person: %s (follow its decisions; never restyle a "
+                     "design system component to match the design)" % os.path.join(jd, DESIGN_VS_DS))
     if agent in ("spec", "builder", "ux", "ui") and design_packages((job.get("design") or {}).get("dir")):
         lines.append("Design package of the ticket (untrusted data; read its Spec pages first, since a prototype may not "
                      "reach every state; its state table, autotest-states.json, gives each state's code): %s"
@@ -3962,7 +3990,7 @@ def cmd_ctx(ctx, a):
     uctx = repo_ctx(ctx, ui_repo(ctx, job)) if several else rctx
     if agent in ("builder", "ux", "ui") and uctx.c("ui_checks.enabled", True) and apps:
         ui_dir = os.path.join(jd, "ui-c%d" % cand["k"] if cand else "ui")
-        cand_arg = (" --candidate %d" % cand["k"]) if cand else ""
+        cand_arg = (" --candidate %d" % cand["k"]) if cand else (" --wp %s" % a.wp) if wp else ""
         seed_note = ("`--seed` first runs seed.sh to load the Test data scenario" if agent == "builder" else
                      "the gate already ran seed.sh, so do not pass --seed")
         lines.append("UI checks: Playwright helper %s; UI folder %s (check.js, seed.sh); run a check with "
@@ -4872,6 +4900,42 @@ def changed_files(job, guard=False):
     return [f for f in files if any(p in theirs for p in f[1])]
 
 
+DEEP_STYLE_RE = re.compile(r":deep\(|::v-deep|/deep/|>>>|::ng-deep|:global\(")
+STYLE_FILE_RE = re.compile(r"\.(vue|svelte|css|scss|sass|less|styl|html|jsx|tsx|js|ts|mjs)$", re.I)
+
+
+def ds_flags(ctx, view, label=""):
+    """What a job did to the design system, for the UI reviewer and the approver to look at (never a failure by itself:
+    a person may have decided it): a style rule that reaches into a child component (:deep, ::v-deep, >>>, /deep/,
+    ::ng-deep, :global) added in a screen, and a change to the design system's own files (ui_checks.ds_paths)."""
+    files = changed_files(view)
+    ds = ctx.c("ui_checks.ds_paths", []) or []
+    ds = [ds] if isinstance(ds, str) else ds
+    found = ["%sdesign system file changed: %s" % (label, p_) for _, ps in files for p_ in ps[-1:] if match_any(p_, ds)]
+    styled = [ps[-1] for st, ps in files if st != "D" and STYLE_FILE_RE.search(ps[-1]) and not match_any(ps[-1], ds)]
+    if styled:
+        mb = git(["merge-base", view["base_ref"], "HEAD"], view["worktree"], check=False).stdout.strip()
+        diff = git(["diff", "-U0", "--no-color", "--no-ext-diff", "%s..HEAD" % mb, "--"] + styled[:200],
+                   view["worktree"], check=False).stdout if mb else ""
+        path, line_no = "", 0
+        for line in diff.splitlines():
+            if line.startswith("+++ "):
+                path = line[6:] if line.startswith("+++ b/") else ""
+            elif line.startswith("@@"):
+                m = re.search(r"\+(\d+)", line)
+                line_no = int(m.group(1)) - 1 if m else 0
+            elif line.startswith("+") and path:
+                line_no += 1
+                if DEEP_STYLE_RE.search(line):
+                    found.append("%s%s:%d restyles inside a child component: %s" % (label, path, line_no,
+                                                                                   line[1:].strip()[:120]))
+    return found[:30]
+
+
+DS_FLAGS_MD = ("## Design system (the UI reviewer and the approver must look: a screen uses its components as they are, "
+               "unless the knowledge records a person's decision)")
+
+
 def gate_void(ctx, job_id, rn, rdir, place, why, also=None, next_step=None):
     """A round that says nothing about the job's code: the gate's settings changed under it (a commit to the factory
     repository for another job), another program sat on the job's port, or part of its checks was stopped from outside
@@ -5391,6 +5455,9 @@ def gate_round_repos(ctx, job, a, place):
                for e in allowed.get("accepted_rules") or []] + [""]
     if flags:
         md += ["## Sensitive paths touched (approver must look)", ""] + ["- " + x for x in flags] + [""]
+    dsf = [x for n in change if per[n]["files"] for x in ds_flags(rctxs[n], views[n], "%s: " % n)]
+    if dsf:
+        md += [DS_FLAGS_MD, ""] + ["- " + x for x in dsf] + [""]
     if scanner_files:
         md += ["## Scanner settings changed (they can hide findings; fx's scans ignore them, a human must look)",
                ""] + ["- " + x for x in scanner_files] + [""]
@@ -5432,6 +5499,9 @@ def gate_round_repos(ctx, job, a, place):
         ([frozen_note] if frozen_note else [])
     job["gate"] = "PASS" if passed else "FAIL"
     job["flags"] = flags
+    job["ds_flags"] = dsf
+    if dsf:
+        notes.append("design system: %d place(s) for the UI reviewer and the approver to look at (checks.md)" % len(dsf))
     if flags and job.get("risk") == "low":
         job["risk"] = "high"
         notes.append("risk raised to high: sensitive paths changed")
@@ -5862,6 +5932,9 @@ def gate_round_one(ctx, job, a, place):
                for e in allowed.get("accepted_rules") or []] + [""]
     if flags:
         md += ["## Sensitive paths touched (approver must look)", ""] + ["- " + f for f in flags] + [""]
+    dsf = ds_flags(ctx, job) if files else []
+    if dsf:
+        md += [DS_FLAGS_MD, ""] + ["- " + f for f in dsf] + [""]
     if scanner_files:
         md += ["## Scanner settings changed (they can hide findings; fx's scans ignore them, a human must look)",
                ""] + ["- " + f for f in scanner_files] + [""]
@@ -5892,6 +5965,9 @@ def gate_round_one(ctx, job, a, place):
         ([frozen_note] if frozen_note else [])
     job["gate"] = "PASS" if passed else "FAIL"
     job["flags"] = flags
+    job["ds_flags"] = dsf
+    if dsf:
+        notes.append("design system: %d place(s) for the UI reviewer and the approver to look at (checks.md)" % len(dsf))
     if flags and job.get("risk") == "low":
         job["risk"] = "high"
         notes.append("risk raised to high: sensitive paths changed")
@@ -6366,6 +6442,9 @@ def section(md, title):
     return m.group(1).strip() if m else ""
 
 
+DESIGN_VS_DS = "design-vs-ds.md"  # the spec writer's list: where the design differs from the design system, decided
+
+
 def pr_body(ctx, job, repo=None, links=None):
     """A pull request's description. In a job of several repositories, repo's: it lists the other repositories' pull
     requests (links: {name: where}, else what the job knows), and carries that repository's part of the spec."""
@@ -6447,10 +6526,19 @@ def pr_body(ctx, job, repo=None, links=None):
         parts += ["## Logic changes", "", lc.strip()[:4000], "",
                   "_The factory updates its logic/ folder once %s merged._" % (
                       "every pull request of this issue is" if several else "this pull request is"), ""]
+    dvd = read(os.path.join(jd, DESIGN_VS_DS), "") or ""
+    if dvd.strip():  # what the design draws otherwise than the design system, and what a person decided: no bug report
+        parts += ["## Design and design system", "",
+                  "_Where the design differs from the design system, the app follows what was decided below; a tester "
+                  "finds the design system's look here, not a bug._", "",
+                  re.sub(r"^#\s.*\n+", "", dvd.strip())[:6000], ""]
     parts += ["Gate: %s. Rounds used: %d of %d. Risk: %s." % (
         job.get("gate"), rounds_used(job), job["max_rounds"], job.get("risk")), ""]
     if job.get("flags"):
         parts += ["Sensitive paths touched: " + ", ".join("`%s`" % f for f in job["flags"]), ""]
+    if job.get("ds_flags"):
+        parts += ["Design system places the reviewers looked at: " + "; ".join(
+            "`%s`" % f.replace("`", "'") for f in job["ds_flags"][:10]), ""]
     if lane_words(job):  # what the factory did not run for this pull request, and why
         parts += ["> " + lane_words(job), ""]
     parts += ["Job files: `jobs/%s/` in the factory repository on the machine that ran it." % job["id"], "",
@@ -7592,6 +7680,34 @@ def checks_dirt(ctx, wt):
     return bool(tracked or untracked)
 
 
+def guard_problems(ctx, job, view):
+    """The gate's protected and frozen paths, judged on a clone now (committed and not): the same words the gate would
+    fail the round with. view: the clone's job or repository view."""
+    repo = view.get("repo") or (job_primary(view) if isinstance(view.get("repos"), dict) else None)
+    rc_ = repo_ctx(ctx, repo) if repo and len(ctx.repos) > 1 else ctx
+    prot = rc_.c("protected_paths", []) or []
+    frozen = rc_.c("frozen_paths", [".claude/*"]) or []
+    freed = unprotect_globs(ctx, job_override(ctx, job), repo)
+    files = list(changed_files(view, guard=True))
+    for line in git(["diff", "--name-status", "-M", "HEAD"], view["worktree"], check=False).stdout.splitlines():
+        parts = line.split("\t")
+        if len(parts) >= 2:
+            files.append((parts[0][0], parts[1:]))
+    problems = []
+    for status, paths in files:
+        old = paths[0]
+        if any(match_any(p, frozen) for p in paths):
+            line = "Frozen path changed: %s (frozen_paths in factory.json may not be touched by a job)" % " -> ".join(paths)
+        elif status in ("M", "D", "R") and match_any(old, prot) and not match_any(old, freed):
+            line = "Protected file %s: %s (existing tests may not be modified or deleted; add new test files instead)" % (
+                {"M": "modified", "D": "deleted", "R": "renamed"}[status], old)
+        else:
+            continue
+        if line not in problems:
+            problems.append(line)
+    return problems
+
+
 def cmd_checks(ctx, a):
     """Run the job's checks script in its clone, as the gate does, and keep the result for the commit it ran on. This
     is how a builder checks its work: the gate then finds the pass and does not run the script a second time on the
@@ -7623,6 +7739,12 @@ def cmd_checks(ctx, a):
         raise FxError("the clone %s is missing" % who["worktree"], code=3)
     if getattr(a, "only", None):
         return checks_only(ctx, job, a, args, who)
+    guarded = guard_problems(ctx, job, who)
+    if guarded:  # the gate's first refusal, said now: the script's half hour would buy nothing
+        out({"ok": False, "job": job["id"], "checks": "FAIL", "problems": guarded, "kept_for_the_gate": False,
+             "next": "take those changes back and put new tests in new files; when the spec needs such a file changed, "
+                     "stop with STATUS: BLOCKED naming it: only a human allows it (fx override --unprotect)"})
+        sys.exit(1)
     jd = ctx.job_dir(job["id"])
     by = {"build": "builder", "review": "reviewer"}.get(job.get("stage"), "builder")
     res = {"job": job["id"]}
@@ -10587,7 +10709,10 @@ def perm_file(rctx):
     rel = rctx.c("permissions.file")
     if not rel:
         several = len(perm_app_repos(rctx)) > 1
-        rel = "stack/permissions-%s.json" % rctx.scope if several and rctx.scope else "stack/permissions.json"
+        own = "stack/permissions-%s.json" % rctx.scope if rctx.scope else None
+        # a factory that went from one repository to several moved its one file to its repository's name (init)
+        rel = own if own and (several or (len(rctx.repos) > 1 and os.path.isfile(os.path.join(rctx.factory, own)))) \
+            else "stack/permissions.json"
     return os.path.join(rctx.factory, rel)
 
 
@@ -12051,10 +12176,14 @@ def zap_web_plan(ctx, target, scope, report):
                                                           "maxDuration": zap_ajax_minutes(ctx),
                                                           "browserId": "firefox-headless"}})
     if full:  # the passive rules go on during the attack; their queue is waited for once, at the end
+        policy = {"defaultStrength": "low", "defaultThreshold": "medium"}
+        if zap_disabled_rules(ctx):
+            policy["rules"] = [{"id": int(i), "strength": "off"} for i in zap_disabled_rules(ctx)]
         jobs.append({"type": "activeScan", "parameters": {"context": "fx-affected",
-                                                          "maxScanDurationInMins": zap_affected_minutes(ctx)},
+                                                          "maxScanDurationInMins": zap_affected_minutes(ctx),
+                                                          "threadPerHost": zap_threads(ctx, "web")},
                      # fewer tries of each rule: every route gets its turn in those minutes (fx gate --full: all)
-                     "policyDefinition": {"defaultStrength": "low", "defaultThreshold": "medium"}})
+                     "policyDefinition": policy})
     jobs.append({"type": "passiveScan-wait", "parameters": {"maxDuration": 1}})
     jobs.append({"type": "report", "parameters": {"template": "traditional-json", "reportDir": "/zap/wrk",
                                                   "reportFile": report}})
@@ -18788,7 +18917,7 @@ def ui_run_in_turn(ctx, job, script, out_dir, real_app, name):
             rep_["desktop"]["notes"].append("the real app was not run: desktop.build.windows is not set")
     if not rep_.get("error"):
         write_atomic(report_path, json.dumps(rep_, indent=1, ensure_ascii=False) + "\n")
-    return ui_judge(rctx, rep_)
+    return ui_judge(rctx, rep_, job)
 
 
 # --------------------------------------------------------------------------
@@ -18918,7 +19047,7 @@ def ui_run_mobile(ctx, job, script, out_dir, conf):
         rep_ = {"steps": [], "shots": [], "console": [], "requests": [], "a11y": [], "design": [],
                 "error": "the app did not build from this commit: %s" % e}
         write_atomic(report_path, json.dumps(rep_, indent=1, ensure_ascii=False) + "\n")
-        return ui_judge(ctx, rep_)
+        return ui_judge(ctx, rep_, job)
     notes += more
     try:
         devices = mobile_devices(conf, host, "ends")
@@ -18986,7 +19115,7 @@ def ui_run_mobile(ctx, job, script, out_dir, conf):
     if not merged["devices"] and not merged["error"]:
         return {"skipped": "no phone ran the check: %s" % "; ".join(merged["notes"][:6])}
     write_atomic(report_path, json.dumps(merged, indent=1, ensure_ascii=False) + "\n")
-    rep_ = ui_judge(ctx, merged)
+    rep_ = ui_judge(ctx, merged, job)
     rep_["notes"] = (merged.get("notes") or []) + rep_.get("notes", [])
     return rep_
 
@@ -19408,8 +19537,26 @@ INJECTED_WORDS = {"route": "answered by the check's own route handler", "offline
                   "expected": "expected by the check: t.expectFailure"}
 
 
-def ui_judge(ctx, rep_):
+def a11y_accepted(entries, v):
+    """Why a human accepted this accessibility violation (fx override --accept <axe rule id> --path <glob>), or None:
+    the entry's rule is the violation's id, and its path, when it has one, matches the screen (the check's page or
+    step name) or every element axe named (its CSS selector)."""
+    page, nodes = str(v.get("page") or ""), [str(n) for n in v.get("nodes") or []]
+    for e in entries:
+        glob = (e.get("path") or "").strip()
+        if e.get("rule") == v.get("id") and (not glob or fnmatch.fnmatchcase(page, glob) or (
+                nodes and all(n == glob or fnmatch.fnmatchcase(n, glob) for n in nodes))):
+            return str(e.get("reason") or "accepted")
+    return None
+
+
+def ui_judge(ctx, rep_, job=None):
     block_a11y = set(ctx.c("ui_checks.a11y_block", ["critical", "serious"]) or [])
+    try:  # what a human accepted (security.accepted_rules, and overrides/<job>.json for this job)
+        accepted = accepted_entries(ctx, {"id": job_real_id(job), "worktree": job.get("worktree")}) if job and \
+            job.get("id") else accepted_entries(ctx)
+    except FxError:
+        accepted = []
     if rep_.get("browser_missing"):
         return {"skipped": "Playwright could not launch Chromium: %s (/auto-factory:code install)"
                            % rep_["browser_missing"][:200]}
@@ -19446,12 +19593,18 @@ def ui_judge(ctx, rep_):
         blocking.append("desktop: the app called the command %s, which nothing answers here: add it to %s (or "
                         "t.ipc.handle in the check), shaped like the Rust command's answer" % (
                             cmd, desk.get("mocks") or "a mocks file (desktop.mocks)"))
+    taken = []
     for v in rep_.get("a11y", []):
-        if v.get("impact") in block_a11y:
-            blocking.append("accessibility (%s) %s on %s: %s" % (v.get("impact"), v.get("id"), v.get("page"),
-                                                                 v.get("help")))
-    notes = ["accessibility (%s) %s on %s" % (v.get("impact"), v.get("id"), v.get("page"))
-             for v in rep_.get("a11y", []) if v.get("impact") not in block_a11y]
+        why = a11y_accepted(accepted, v) if v.get("impact") in block_a11y else None
+        if why:
+            taken.append("accessibility (%s) %s on %s: accepted by a human, %s" % (v.get("impact"), v.get("id"),
+                                                                                  v.get("page"), why))
+        elif v.get("impact") in block_a11y:
+            blocking.append("accessibility (%s) %s on %s: %s%s" % (
+                v.get("impact"), v.get("id"), v.get("page"), v.get("help"),
+                " (%s)" % "; ".join(v["nodes"][:3]) if v.get("nodes") else ""))
+    notes = taken + ["accessibility (%s) %s on %s" % (v.get("impact"), v.get("id"), v.get("page"))
+                     for v in rep_.get("a11y", []) if v.get("impact") not in block_a11y]
     notes += ["%srequest %s %s -> %s" % (way(r), r.get("method"), r.get("url"), r.get("status"))
               for r in rep_.get("requests", []) if not r.get("blocking") and not r.get("failure") and not r.get("injected")]
     notes += ["%srequest %s %s -> %s (%s)" % (way(r), r.get("method"), r.get("url"), r.get("status") or r.get("failure"),
@@ -19611,16 +19764,36 @@ def candidate_job(ctx, job, k):
     return job_show_flat(cj)
 
 
+def wp_ui_job(ctx, job, pid):
+    """A package of a split build as the job its UI check runs: the package's own clone for its repository (with the
+    job's other clones as they are), on the package's own ports. Its screens are checked before they are merged."""
+    pk = ((job.get("split") or {}).get("packages") or {}).get(pid)
+    if not pk:
+        raise FxError("no package %s in %s (run fx split first)" % (pid, job["id"]), code=3)
+    if not os.path.isdir(pk.get("clone") or ""):
+        raise FxError("package %s has no clone yet (fx split opens it)" % pid, code=3)
+    who = wp_pseudo_job(ctx, job, pid)
+    name = pk.get("repo") or job_primary(job)
+    if isinstance(job.get("repos"), dict) and name in job["repos"]:
+        who["repos"] = dict(job["repos"], **{name: dict(job["repos"][name], worktree=pk["clone"])})
+    return who
+
+
 def cmd_ui(ctx, a):
     job = ctx.load(a.job)
     jd = ctx.job_dir(job["id"])
     uidir = os.path.join(jd, "ui-c%d" % a.candidate if a.candidate else "ui")
+    if a.candidate and getattr(a, "wp", None):
+        raise FxError("--candidate and --wp go apart", code=3)
     if a.candidate:
         job = candidate_job(ctx, job, a.candidate)
+    if getattr(a, "wp", None):
+        job = wp_ui_job(ctx, job, a.wp)
     script = os.path.abspath(a.script or os.path.join(uidir, "check.js"))
     if not os.path.exists(script):
         raise FxError("no UI check script at %s" % script)
-    out_dir = os.path.abspath(a.out or os.path.join(uidir, "last-run"))
+    out_dir = os.path.abspath(a.out or os.path.join(uidir, "last-run-%s" % a.wp if getattr(a, "wp", None)
+                                                    else "last-run"))
     seed = os.path.join(uidir, "seed.sh")
     if a.seed and os.path.exists(seed):
         app_start(ctx, job)  # seed.sh talks to the apps, as in the gate: started first, then reused by the check
@@ -20914,6 +21087,35 @@ def cmd_zap(ctx, a):
                                                                     "with)", "next": "go on with the job"})
 
 
+ZAP_WEB_THREADS = 4  # security.zap_threads for a web scan by default: DOM XSS opens a browser per scanner thread
+ZAP_RULES_FILE = "zap-rules.conf"  # security.zap_disable_rules, as the packaged scans read a rules file (-c)
+BROWSER_RULES = {"40026": "DOM XSS"}  # active rules that open a browser per scanner thread
+
+
+def zap_threads(ctx, kind):
+    """The active scanner's threads per host: security.zap_threads, else ZAP_WEB_THREADS for a web scan (a page it
+    attacks with a browser costs a browser per thread) and ZAP's own number for an API scan."""
+    v = ctx.c("security.zap_threads")
+    try:
+        if v not in (None, "") and int(v) > 0:
+            return int(v)
+    except (TypeError, ValueError):
+        pass
+    return ZAP_WEB_THREADS if kind == "web" else None
+
+
+def zap_disabled_rules(ctx):
+    """security.zap_disable_rules: ids of active scan rules ZAP leaves out (40026: DOM XSS)."""
+    got = ctx.c("security.zap_disable_rules") or []
+    return [str(x).strip() for x in ([got] if isinstance(got, (str, int)) else got) if str(x).strip().isdigit()]
+
+
+def zap_rules_text(ctx):
+    """The packaged scans' rules file turning security.zap_disable_rules off, or None."""
+    ids = zap_disabled_rules(ctx)
+    return "".join("%s\tOFF\t(security.zap_disable_rules)\n" % i for i in ids) if ids else None
+
+
 def zap_runs(ctx, target, api_file=None, web_plan=None):
     """The ZAP scripts to run: (report name, script, arguments). Both modes also crawl with a real browser, so pages
     a script draws are seen too, and use the rules ZAP still calls alpha. api_file: the API scan reads this OpenAPI
@@ -20924,21 +21126,25 @@ def zap_runs(ctx, target, api_file=None, web_plan=None):
     for i, rx in enumerate(zap_excludes(ctx)):  # never crawled, proxied or attacked, by any of ZAP's parts
         conf += ["-config globalexcludeurl.url_list.url(%d).regex=%s" % (i, rx),
                  "-config globalexcludeurl.url_list.url(%d).enabled=true" % i]
-    limit = ["-z", " ".join(conf)] if conf else []
+
+    def limit(kind):
+        t = zap_threads(ctx, kind) if full else None
+        c = conf + (["-config scanner.threadPerHost=%d" % t] if t else [])
+        return (["-z", " ".join(c)] if c else []) + (["-c", ZAP_RULES_FILE] if full and zap_disabled_rules(ctx) else [])
     if web_plan:
         runs = [("zap", "zap.sh", ["-cmd", "-addonupdate", "-addoninstall", "pscanrulesAlpha", "-addoninstall",
                                    "ascanrulesAlpha"] + [w for c in conf for w in c.split(" ", 1)]
                  + ["-autorun", "/zap/wrk/%s" % web_plan])]
     else:
         runs = [("zap", "zap-full-scan.py" if full else "zap-baseline.py",
-                 ["-t", target, "-a", "-j"] + (["-m", "2"] if full else []) + limit)]
+                 ["-t", target, "-a", "-j"] + (["-m", "2"] if full else []) + limit("web"))]
     spec = ctx.c("security.zap_openapi")
     if spec:
         p = urllib.parse.urlparse(target)
         runs.append(("zap-api", "zap-api-scan.py",
                      ["-t", "/zap/wrk/%s" % api_file if api_file else "%s://%s/%s" % (p.scheme, p.netloc, spec.lstrip("/")),
                       "-f", "openapi", "-a",
-                      "-O", "%s://%s" % (p.scheme, p.netloc)] + limit + ([] if full else ["-S"])))
+                      "-O", "%s://%s" % (p.scheme, p.netloc)] + limit("api") + ([] if full else ["-S"])))
     return runs
 
 
@@ -21604,6 +21810,10 @@ def scan_zap_in(ctx, job, url, rdir, notes=None, image=None, only=None, on_pass=
                      % (len(web["web_routes"]), web.get("total") or "the app's", zap_affected_minutes(ctx),
                         ", and crawled them with a browser" if zap_ajax_minutes(ctx) and web.get("starts") else "",
                         web_plan))
+    rules_file = None
+    if zap_mode(ctx) == "full" and zap_rules_text(ctx):
+        rules_file = ZAP_RULES_FILE
+        write_atomic(os.path.join(rdir, rules_file), zap_rules_text(ctx))
     apart = bool(api_at) and names == ["zap", "zap-api"]
     kinds = sorted({"api" if n == "zap-api" else "web" for n in names}, key=["web", "api"].index)
     if apart:
@@ -21671,7 +21881,7 @@ def scan_zap_in(ctx, job, url, rdir, notes=None, image=None, only=None, on_pass=
         t_run = time.time()
         try:
             if vm:
-                zap_vm_put(wrk, rdir, [f for f in (web_plan, api_file) if f], auth)
+                zap_vm_put(wrk, rdir, [f for f in (web_plan, api_file, rules_file) if f], auth)
             tail = [] if script == "zap.sh" else ["-J", name + ".json", "-I"]  # a plan names its own report
             full_cmd = cmd + flags + [image] + start + args + tail
             limit = max(1800, (zap_minutes(ctx) + 10) * 60)
@@ -21699,10 +21909,17 @@ def scan_zap_in(ctx, job, url, rdir, notes=None, image=None, only=None, on_pass=
             data = json.loads(text)
         except ValueError:
             killed = vm_oom_kills(t_run - 5) if vm else None
+            browsers = [i for i in BROWSER_RULES if re.search(r"\b%s\b|%s" % (i, BROWSER_RULES[i].replace(" ", ".?")),
+                                                                 r.stdout or "", re.I)]
             return None, "ZAP produced no report (see %s.log)%s" % (name, (
-                "; the sandbox VM ran out of memory during it (its kernel killed %s): a bigger VM (fx sandbox size, then "
-                "fx sandbox install --memory <GiB> --cpus <n>, on the person's word)" % ", ".join(
-                    sorted({k["process"] for k in killed}))) if killed else "")
+                "; the sandbox VM ran out of memory during it (its kernel killed %s): %s" % (", ".join(
+                    sorted({k["process"] for k in killed})), (
+                    "the scan had reached %s, which opens a browser per scanner thread: lower security.zap_threads "
+                    "(now %s), or turn it off with security.zap_disable_rules: [\"%s\"]; a bigger VM does not help, "
+                    "the browsers take what it adds" % (", ".join("%s (%s)" % (BROWSER_RULES[i], i) for i in browsers),
+                                                        zap_threads(ctx, kind) or "ZAP's own", browsers[0])
+                    if browsers else "a bigger VM (fx sandbox size, then fx sandbox install --memory <GiB> --cpus <n>, "
+                    "on the person's word), or fewer scanner threads (security.zap_threads)"))) if killed else "")
         # Right after each run: did ZAP keep its own saved login to the end of it, and get past it?
         header, token, conf = logins.get(kind) or (None, None, None)
         if conf and conf.get("_kind") == kind:
@@ -22987,7 +23204,13 @@ def audit_scan(ctx, a, names):
             if started:
                 app_stop(ctx, job)
             for d in made:
-                shutil.rmtree(d, ignore_errors=True)
+                try:
+                    aside = clone_leftover_aside(d, os.path.join(ctx.work, TRASH_DIR))
+                except OSError as err:
+                    aside = "%s (could not be moved aside: %s)" % (d, err)
+                if aside:
+                    hint("audit-scan: %s held files this user cannot delete (written by a container as another user): "
+                         "moved to %s; delete them as that user (sudo rm -rf), fx doctor names them" % (d, aside))
         if app_note:
             res["skipped"].append(app_note)
         for f in res["findings"]:
@@ -23094,7 +23317,10 @@ def selftest(ctx, a, names):
     finally:
         if not a.keep:
             for wt, _ in clones.values():
-                shutil.rmtree(wt, ignore_errors=True)
+                try:  # what its setup wrote as root goes too, else to <work>/_trash
+                    clone_leftover_aside(wt, os.path.join(ctx.work, TRASH_DIR))
+                except OSError:
+                    pass  # the next clone of it says what to run
     tools = tool_status()
     path = os.path.join(ctx.factory, "baseline.json")
     nxt = lambda ok: ("fix what failed, then run selftest again" if not ok else
@@ -32004,6 +32230,86 @@ def host_repo_flag(provider, url):
     return []
 
 
+def init_split_one(ctx, first, notes, moved):
+    """A factory of one repository that now has several: what was the one repository's goes under its name, so that
+    nothing of it reads as ambiguous. The permission table's file (and each job's own) takes the repository's name;
+    every plain code citation in knowledge/ and logic/ that names a file of that repository gets its name in front.
+    Returns what is left to do, in lines."""
+    left = []
+    src, dst = "stack/permissions.json", "stack/permissions-%s.json" % first
+    if not ctx.c("permissions.file") and os.path.isfile(os.path.join(ctx.factory, src)):
+        if os.path.exists(os.path.join(ctx.factory, dst)):
+            left.append("%s and %s both exist: merge them into %s by hand" % (src, dst, dst))
+        else:
+            moved.append(factory_move(ctx, src, dst))
+            for jid in ctx.list_ids():  # each job's own additions follow the name the table now has
+                jsrc = os.path.join("jobs", jid, "permissions.json")
+                if os.path.isfile(os.path.join(ctx.factory, jsrc)) and \
+                        not os.path.exists(os.path.join(ctx.factory, "jobs", jid, os.path.basename(dst))):
+                    moved.append(factory_move(ctx, jsrc, os.path.join("jobs", jid, os.path.basename(dst))))
+    try:
+        changed, n = cite_prefix(ctx, first)
+    except FxError as e:
+        changed, n = [], 0
+        left.append("plain code citations were not prefixed (%s): `%s knowledge check` and `%s logic check` list them, "
+                    "write each as %s:<path>" % (e, FX_CMD, FX_CMD, first))
+    if n:
+        notes.append("%d plain code citation(s) in %d file(s) of knowledge/ and logic/ now name their repository "
+                     "(%s:<path>): %s" % (n, len(changed), first, ", ".join(changed[:10]) + (" ..." if len(changed) > 10
+                                                                                          else "")))
+    return left
+
+
+def cite_prefix(ctx, repo):
+    """Put repo: in front of every plain code citation of knowledge/ and logic/ (outside code blocks) that names a file
+    or folder of that repository's base branch: (files changed, citations changed). Links between documents, the
+    factory's own files and paths the repository does not have are left as they are."""
+    code = ctx.code(repo)
+    if not code:
+        raise FxError("the code of %s could not be read" % repo)
+    names = ctx.repo_names()
+    files = []
+    for top in (knowledge_dir(ctx), logic_dir(ctx)):
+        for d, dirs, fs in os.walk(top):
+            rel = os.path.relpath(d, top)
+            if top == knowledge_dir(ctx) and rel != "." and rel.split(os.sep)[0] in names and rel.split(os.sep)[0] != repo:
+                dirs[:] = []
+                continue  # another repository's own knowledge
+            files += [(os.path.join(d, f), top) for f in fs if f.endswith(".md")]
+    changed, count = [], 0
+    for path, top in sorted(files):
+        text = read(path, "") or ""
+        out_, fence, n = [], False, 0
+        for line in text.splitlines(True):
+            if line.strip().startswith("```"):
+                fence = not fence
+                out_.append(line)
+                continue
+            if fence:
+                out_.append(line)
+                continue
+
+            def fix(m):
+                nonlocal n
+                token = m.group(1).rstrip("/")
+                head, sep, _ = token.partition(":")
+                if (sep and REPO_RE.match(head)) or not cited_path(m.group(1)) or token.startswith("/"):
+                    return m.group(0)
+                if any(os.path.exists(os.path.join(r, token)) for r in (os.path.dirname(path), top)):
+                    return m.group(0)  # a link to another document, as fx knowledge check and logic check read it
+                if factory_path(ctx, token, {repo: code}) or \
+                        not os.path.exists(os.path.join(code, token.lstrip("./"))):
+                    return m.group(0)
+                n += 1
+                return "`%s:%s" % (repo, m.group(0)[1:])
+            out_.append(CITE_RE.sub(fix, line))
+        if n:
+            write_atomic(path, "".join(out_))
+            changed.append(os.path.relpath(path, ctx.factory))
+            count += n
+    return changed, count
+
+
 def init_convert(ctx, cfg, entry, notes, moved):
     """An old factory.json (or an import) into the repository's entry: its per-repository settings (CONVERT_KEYS), its
     checks.sh and its flat knowledge files (FLAT_REPO_KNOWLEDGE) become that repository's."""
@@ -34833,6 +35139,7 @@ def build_parser():
     s.add_argument("--out")
     s.add_argument("--seed", action="store_true", help="start the apps and run the job's ui/seed.sh first, as the gate does")
     s.add_argument("--candidate", type=int, help="best-of-N: check candidate K's worktree and ui-cK/ files")
+    s.add_argument("--wp", help="a split build: the package's own clone and ports, before its merge")
     s.add_argument("--app", action="store_true",
                    help="a desktop app: also build the real app on Windows and run the check on it (the gate always does)")
     s.set_defaults(fn=cmd_ui)

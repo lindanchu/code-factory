@@ -96,6 +96,13 @@ ESCALATE if any of those fails, or if the change:
 - sends email or SMS, or calls a new external service;
 - rests on an assumption that is really a product or business decision;
 - has `flags` in job.json (sensitive paths): these always go to a human.
+- has `ds_flags` in job.json (a screen that restyles a design system
+  component's insides, or a change to the design system's own files) that
+  neither the knowledge nor the job's design-vs-DS file records a person's
+  decision for.
+- calls an API that no app of the job ran (the spec's `## Out of scope` says it
+  was not tested against a real API): say so plainly under "For the human",
+  and escalate when the change's point is that call.
 - skipped a check that would have covered a risky part of it: a security
   scanner when the change touches authentication, permissions, input handling,
   secrets or dependencies, or the UI check when it is user-visible. Name the

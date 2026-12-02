@@ -75,6 +75,26 @@ several repositories, cite a file as `repo:path` or `repo:path:line`.
   "a deliberate change of logic: update the logic" and "the issue is wrong:
   keep the logic". fx posts the conflicts on the issue. Once answered, keep the
   file (it records them) and follow the answers.
+- **Design system first.** When the project has a design system (the knowledge
+  names its components, tokens and Gallery) and the job has a design package,
+  compare each part the design draws with the component or token it maps to
+  (size, colour, shape, spacing, motion: read the values in the package's files
+  and in the design system's). Write every difference to the design-vs-DS file
+  named in your prompt, as a table: part, what the design draws, what the design
+  system does, the decision. Then ask with `SPEC: NEEDS-INFO`, one question per
+  difference (and for anything the ticket asks that a component cannot do as
+  it is), with the options "design system as it is, noted for the designer",
+  "propose a change to the design system (say what it affects)" and other.
+  Never decide one silently, and never plan to restyle a component's insides
+  from a screen. Once answered, write each decision in the file; the builder
+  follows it, and fx puts the file in the pull request so testers do not report
+  the design system's look as a bug.
+- **A real API.** When a criterion has the app call an API, say which
+  repository serves it. If no app the job runs serves it (it is not the job's
+  repository nor one in its `app.needs`), write under `## Out of scope` that the
+  job is not tested against a real API and why; when the project should run that
+  backend, ask the person to add it as a run-only repository (init.md, a backend
+  that is not the project's).
 - Keep the issue's own acceptance criteria when it has them; refine them into
   testable form, never weaken them.
 - Never invent a business rule, a permission or user-visible copy that the

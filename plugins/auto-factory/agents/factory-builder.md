@@ -159,6 +159,9 @@ packages of `plan.md` at the same time, each in its own clone. You:
 - use your own port and database from your prompt for anything you run (the
   ten ports from yours upwards are your clone's; your stack is stopped for you
   when your package is merged);
+- when your package owns the UI check (`ui/check.js`, `ui/seed.sh`), run it on
+  your own clone with the `ui` command of your prompt (it carries `--wp`), until
+  it passes;
 - test your own part, not the whole: run the tests that cover the files you
   own (the test files you add, and the existing tests of the code you change;
   the project's `testing.md` says how to run one file or one folder), through
@@ -444,6 +447,13 @@ and say so under "UI check" in the report):
   being `library` (the component library draws it so, and overriding it would fight the library), `accessibility`
   (a contrast or a target size the drawing misses) or `human` (a person decided: say who and where, such as the
   spec's answer); never to make the check pass. Each exemption also goes under `## Notes for reviewers`.
+- **Design system components as they are.** Use the project's design system
+  components unchanged, as the design-vs-DS decisions in your prompt say. Never
+  restyle a component's insides from a screen (`:deep(...)`, `::v-deep`, `>>>`,
+  `/deep/`, `::ng-deep`, `:global(...)`, or a selector on the component's own
+  classes), not even with tokens: the gate names every such rule for the UI
+  reviewer and the approver. When the design system cannot do what the spec
+  asks, stop with `STATUS: BLOCKED` and say what it lacks.
 - **Run it** with the `ui` command in your prompt (`--seed` loads the scenario
   first). It writes screenshots, console and network errors and accessibility
   violations. Open only the screenshots of a failed step, of a screen whose
@@ -452,6 +462,13 @@ and say so under "UI check" in the report):
   costs tokens**); the UI reviewer looks at all of them. Fix every blocking issue
   (failed steps, console errors, server errors, accessibility violations at
   the blocking levels in your prompt), then run it again until it passes.
+  When you can show that an accessibility violation is wrong (the rendered page
+  has what axe says it lacks: for a contrast, the browser's own paint order and
+  computed colours), never hide it from the scan: stop with `STATUS: BLOCKED`,
+  name the axe rule, the screen and the selector fx printed, and give your
+  evidence (a screenshot, the measured values). A person may accept it for this
+  job (`fx override --accept <rule> --path <screen or selector>`); the UI check
+  then reports it as a note.
   The gate re-runs the same script every round.
 - **E2E tests in the repo.** Add Playwright/e2e tests to the repository only as
   your prompt's test expectations say (by default only when the repo already
