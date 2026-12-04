@@ -316,6 +316,8 @@ class PrCase(ProjectCase):
             return []
         calls = [json.loads(l) for l in slurp(self.gh_log).splitlines()]
         calls = [c for c in calls if c["argv"][:2] != ["auth", "status"]]  # the login a new job needs, no PR work
+        calls = [c for c in calls if c["argv"][:1] != ["api"] or fx.SKILL_VERSION_FILE not in " ".join(c["argv"])]
+        # ^ nor the skill's latest release, which fx new reads to tell the person when a newer one is out
         return [c for c in calls if verb is None or c["argv"][:2] == ["pr", verb]]
 
     def remote_head(self, name, branch):

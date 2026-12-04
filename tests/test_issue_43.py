@@ -15,7 +15,7 @@ import shutil
 import unittest
 from unittest import mock
 
-from test_security import FxTestCase, fx, slurp, write
+from test_security import FxTestCase, fx, not_on_this_machine, slurp, write
 
 PS = ("  101 38912000 /usr/bin/qemu-system-x86_64 -m 40960 -name lima-fx-sandbox -pidfile /h/.lima/fx-sandbox/qemu.pid%s\n"
       "  102    40960 /usr/local/bin/limactl hostagent --pidfile /h/.lima/fx-sandbox/ha.pid fx-sandbox\n"
@@ -75,7 +75,8 @@ class WrapperTest(Linux, FxTestCase):
         with mock.patch.dict(os.environ, {"QEMU_SYSTEM_X86_64": "/opt/my/qemu"}):
             self.assertIsNone(fx.sandbox_start_env())
         os.remove(self.real)  # no QEMU at all: Lima says so itself
-        self.assertIsNone(fx.sandbox_start_env())
+        with not_on_this_machine("qemu-system-x86_64"):  # nor the one a machine with the sandbox VM has in /usr/bin
+            self.assertIsNone(fx.sandbox_start_env())
 
     def test_every_start_sets_it(self):
         self.linux()

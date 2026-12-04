@@ -148,7 +148,7 @@ class ZapLimitsTest(unittest.TestCase):
         got = self.runs(**{"security.zap_disable_rules": ["40026"]})
         self.assertIn("-c %s" % fx.ZAP_RULES_FILE, got["zap"])
         self.assertEqual(fx.zap_rules_text(Cfg(**{"security.zap_disable_rules": [40026]})),
-                         "40026\tOFF\t(security.zap_disable_rules)\n")
+                         "40026\tIGNORE\t(security.zap_disable_rules)\n")
 
 
 # --------------------------------------------------------------------------

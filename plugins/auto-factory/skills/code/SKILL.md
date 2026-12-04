@@ -396,6 +396,8 @@ For each reference, in order (pass `--best-of N` through when the user gave it):
    output has `repos_after_intake: true` and the clones wait for intake.
    - `next: fetch` (no token): follow **Reading an issue without a token**,
      then run the `then` command.
+   - `skill_update`: a newer release of the skill is out (`latest`, this install is `installed`). Tell the user
+     once per session, in one line, with its `how`: they update between jobs. This job goes on as it is.
    - Exit code 2 with "already exists": ask the user with AskUserQuestion
      (Resume / New attempt / Skip). Resume → follow **/auto-factory:code resume**.
      New attempt → the same `fx new` command with `--again`.
@@ -1696,8 +1698,7 @@ tokens and minutes with the size of the change), a rule that sent the job the wr
 
 The bar is high: only what **really** needs changing, met in this run, with what happened as evidence. Not a taste,
 not a problem of the project's code or settings (that is a lesson or a fix in the factory repository), and not a
-repeat of a note already posted: fx comments on the open issue of the same note instead. At most one note per agent
-run and three per job.
+repeat of a note already posted. At most one note per agent run and three per job.
 
 1. Write the note to a file in the job folder, in general words: `## Problem`, `## Evidence` (what happened in this
    run: the step, the numbers, the fx answer), `## Change` (what to write or do instead). Never paste the project's
@@ -1705,6 +1706,14 @@ run and three per job.
    secrets anyway, and adds nothing about the user or the machine.
 2. `python3 ${CLAUDE_SKILL_DIR}/fx skill-note --job <KEY> --agent session --title "<what should change>"
    --where <plugin file, such as skills/code/SKILL.md, or an fx command, such as "fx gate"> --file <note>`.
+   fx compares the note with the skill's repository before it posts it:
+   - `outdated: true`: this install is older than the latest release, which may already have changed it; nothing is
+     posted. Tell the user in one line that the skill is out of date and how to update it (`update`), between jobs.
+     After the update, post the note again only if the problem still happens.
+   - `similar`: issues that may be the same problem (a closed one with the release it was `fixed_in`). Read them, then
+     run the same command with `--same <number>` when one is this problem (the note is added there as a comment, also
+     to a closed one) or with `--new` when none is.
+   - The same note posted before is a comment on its issue, open or closed, without asking.
 3. fx installs the GitHub command line (`gh`) when it is missing. Notes are part of every install and cannot be
    turned off: `fx init`, `fx new` and `fx doctor` stop (exit 3, `github_login: true`) until gh is logged in on the
    machine. Their answer, and a note's when the login went away meanwhile, has `ask_user`: tell the user, in their

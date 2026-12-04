@@ -1310,6 +1310,38 @@ stay `opus` there. To have them on Sonnet too, set both to `"sonnet"`, commit an
 - The VM's memory: one box per job at once (and per candidate or package). Its 6 GB held three small web
   jobs at once with room to spare (above); since 3.13 you choose it, from what fx measured (below).
 
+### Upgrading to 3.25.0: notes on the skill that do not repeat, and fixes to 3.24.0
+
+- **A note on the skill is compared with this repository before it goes.** Of the first 77 issues, about one in four
+  repeated an earlier one in other words, or came from an install a few releases behind about what those releases
+  had fixed. Now:
+  - an install older than the latest release posts nothing (`outdated`): the session tells you the skill is out of
+    date and how to update, and after the update the note goes again only if the problem is still there. A note that
+    waited on the machine while a newer release came out is not posted either (it is kept in
+    `<config>/skill-notes/old`);
+  - the same note seen again is a comment on its issue, also on a closed one ("seen again on 3.25.0, after this issue
+    was closed");
+  - issues that may be the same problem are shown to the agent first (`similar`, with the release a closed one was
+    fixed in), and it answers `--same <number>` (a comment there) or `--new` (a new issue that names them).
+- **A newer release is out**: `fx doctor` says so in an advice row and `fx new` in `skill_update`, and the session
+  tells you; update between jobs (**Install**: `claude plugin marketplace update code-factory`, then
+  `claude plugin update auto-factory@code-factory`, a new session, and init again). fx asks GitHub for the latest
+  release through `gh` at most every 6 hours.
+- **`security.zap_disable_rules` works.** In 3.24.0 it stopped every full ZAP scan before it began (the packaged
+  scans read the rules file's `OFF` as an unknown level and exit 3, so there was no report), and the gate's web plan
+  left the rule on (a rule's `strength` has no Off). Rules are now turned off the way ZAP reads them: `IGNORE` in the
+  rules file, `threshold: off` in the plan. A test runs ZAP's own reader from the image when it is on the machine.
+- **Design system flags only on style.** A shift in a script (`hash >>> 0`) and an import from a folder named
+  `deep` (`'../deep/clone'`) were flagged as restyling a component, which kept the approver in a light-lane job:
+  `>>>` and `/deep/` now count only in style sheets and `.vue` / `.svelte` files (`:deep(`, `::v-deep`,
+  `::ng-deep` and `:global(` everywhere). A job that started from another branch is flagged for what it added, not
+  for what it merged in from the base branch.
+- **A cited dot folder is found in the code.** `fx knowledge check`, `fx logic check` and the limits check read
+  `` `be:.github/workflows/ci.yml` `` or `` `.eslintrc.json` `` without their leading dot and said they did not exist,
+  and since 3.24.0 `fx new` waits for those checks to be clean. `fx init --repo` now also prefixes such citations.
+- **A design package's git folder is never unpacked**, from an attached zip or a design site: a `.git` inside the
+  job folder would hand its config and hooks to any git command run in there, and a design package is untrusted data.
+
 ### Upgrading to 3.24.0: the design system first, accessibility a person accepted, ZAP that fits the VM
 
 - **The design system first.** The spec writer compares the design with the design system's components and tokens,
@@ -1764,7 +1796,8 @@ one `ui/parts/<package>.js` per package, and plan.md names each part's owner.
 - Notes on the skill itself: when an agent finds that the skill or fx really needs changing, `fx skill-note`
   posts it as a public issue on this repository, with the project's names, links, ticket keys, paths and
   secrets removed and nothing about the user or the machine. fx installs `gh` when it is missing; posting needs
-  `gh auth login` once.
+  `gh auth login` once. Since 3.25.0 a note from an install older than the latest release is not posted, and one
+  that may repeat an issue is shown it first (**Upgrading to 3.25.0**).
 
 ## Set up a project: `init`
 

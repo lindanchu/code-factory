@@ -2491,6 +2491,9 @@ def new_job(ctx, a, claim):
     ask = zap_ask(ctx, change or None, job)
     if ask:  # security.zap_gate "ask" and no --zap: the skill asks the person (with the base branches, when it can)
         res["ask_zap"] = ask
+    behind = skill_behind()
+    if behind:  # the session tells the user, who updates between jobs: this one goes on as it is
+        res["skill_update"] = behind
     out(dict(res, **bl_out))
 
 
@@ -4900,8 +4903,17 @@ def changed_files(job, guard=False):
     return [f for f in files if any(p in theirs for p in f[1])]
 
 
-DEEP_STYLE_RE = re.compile(r":deep\(|::v-deep|/deep/|>>>|::ng-deep|:global\(")
+DEEP_STYLE_RE = re.compile(r":deep\(|::v-deep|::ng-deep|:global\(")
+# Combinators that pierce a child component, but only in a style sheet or a component file with a style block: in a
+# script `>>>` is a shift (hash >>> 0) and `/deep/` a part of a path (import "../deep/clone").
+DEEP_COMBINATOR_RE = re.compile(r">>>|(?:^|\s)/deep/")
+COMBINATOR_FILE_RE = re.compile(r"\.(vue|svelte|css|scss|sass|less|styl)$", re.I)
 STYLE_FILE_RE = re.compile(r"\.(vue|svelte|css|scss|sass|less|styl|html|jsx|tsx|js|ts|mjs)$", re.I)
+
+
+def deep_style(path, text):
+    """Whether a line added to path reaches into a child component's style."""
+    return bool(DEEP_STYLE_RE.search(text) or (COMBINATOR_FILE_RE.search(path) and DEEP_COMBINATOR_RE.search(text)))
 
 
 def ds_flags(ctx, view, label=""):
@@ -4914,7 +4926,10 @@ def ds_flags(ctx, view, label=""):
     found = ["%sdesign system file changed: %s" % (label, p_) for _, ps in files for p_ in ps[-1:] if match_any(p_, ds)]
     styled = [ps[-1] for st, ps in files if st != "D" and STYLE_FILE_RE.search(ps[-1]) and not match_any(ps[-1], ds)]
     if styled:
-        mb = git(["merge-base", view["base_ref"], "HEAD"], view["worktree"], check=False).stdout.strip()
+        # from the repository's base branch when the job started from another one (changed_files): what it merged in
+        # from there is not its own
+        mb = git(["merge-base", home_ref(view) or view["base_ref"], "HEAD"], view["worktree"],
+                 check=False).stdout.strip()
         diff = git(["diff", "-U0", "--no-color", "--no-ext-diff", "%s..HEAD" % mb, "--"] + styled[:200],
                    view["worktree"], check=False).stdout if mb else ""
         path, line_no = "", 0
@@ -4926,7 +4941,7 @@ def ds_flags(ctx, view, label=""):
                 line_no = int(m.group(1)) - 1 if m else 0
             elif line.startswith("+") and path:
                 line_no += 1
-                if DEEP_STYLE_RE.search(line):
+                if deep_style(path, line[1:]):
                     found.append("%s%s:%d restyles inside a child component: %s" % (label, path, line_no,
                                                                                    line[1:].strip()[:120]))
     return found[:30]
@@ -10051,7 +10066,7 @@ def knowledge_stale(ctx, repo=None):
         for m in CITE_RE.finditer(read(os.path.join(logic_dir(ctx), rel), "") or ""):
             p_ = cited_in(m.group(1), repo, several) if cited_path(m.group(1)) else None
             if p_:
-                cited.add(p_.rstrip("/").lstrip("./"))
+                cited.add(rel_cited(p_.rstrip("/")))
         hits = sorted(c for c in cited if c in changed)
         if hits:
             by["logic/" + rel] = ["M %s (cited)" % h for h in hits]
@@ -10090,6 +10105,14 @@ PATH_EXT_RE = re.compile(r"\.(md|py|js|mjs|cjs|ts|tsx|jsx|vue|svelte|php|rb|go|r
 CITE_RE = re.compile(r"`([^`\s]+?)(?::(\d+)(?:-(\d+))?)?`")
 SECRET_LINE_RE = re.compile(r"(?i)(password|passwd|pwd|secret|token|api[_-]?key|private[_-]?key|client[_-]?secret)"
                             r"\s*[:=]\s*['\"]?([^\s'\"`|]{8,})")
+
+
+def rel_cited(p):
+    """A cited path relative to its root: without a leading ./, ../ or /. A dot file or folder keeps its dot
+    (.github/workflows/ci.yml, .eslintrc.json), which str.lstrip("./") used to take off."""
+    while p.startswith(("./", "../", "/")):
+        p = p[p.index("/") + 1:]
+    return p
 
 
 def cited_path(t):
@@ -10229,13 +10252,13 @@ def factory_path(ctx, token, code):
     """Whether a cited path names a file of the factory repository rather than the code: it starts with one of the
     factory's folders and, with several repositories (whose code is always cited as repo:path), that is enough; with
     one, only when the factory has it and the code does not."""
-    first = token.lstrip("./").split("/")[0]
+    first = rel_cited(token).split("/")[0]
     if first not in FACTORY_TOP_DIRS or ":" in token.split("/")[0]:
         return False
     if len(ctx.repos) > 1:
         return True
-    in_code = any(d and os.path.exists(os.path.join(d, token.lstrip("./"))) for d in (code or {}).values())
-    return os.path.exists(os.path.join(ctx.factory, token.lstrip("./"))) and not in_code
+    in_code = any(d and os.path.exists(os.path.join(d, rel_cited(token))) for d in (code or {}).values())
+    return os.path.exists(os.path.join(ctx.factory, rel_cited(token))) and not in_code
 
 
 def check_docs(ctx, root, names, code, link_roots=()):
@@ -10288,10 +10311,10 @@ def check_docs(ctx, root, names, code, link_roots=()):
                 if code_root is None:
                     continue
                 if path == token and not PATH_EXT_RE.search(path) and not os.path.exists(
-                        os.path.join(code_root, path.lstrip("./").split("/")[0])):
+                        os.path.join(code_root, rel_cited(path).split("/")[0])):
                     continue  # `a.b/c`-style text that is not a project folder
                 n_cite += 1
-                full = os.path.join(code_root, path.lstrip("./"))
+                full = os.path.join(code_root, rel_cited(path))
                 if not os.path.exists(full):
                     problems.append("%s:%d: `%s` does not exist in the code" % (name, i + 1, token))
                     continue
@@ -10302,7 +10325,7 @@ def check_docs(ctx, root, names, code, link_roots=()):
                         problems.append("%s:%d: `%s:%s` is outside the file (%d lines)" % (
                             name, i + 1, token, a_ + ("-" + b_ if b_ else ""), total))
                 if os.path.isfile(full):
-                    last_cite, last_cite_line = (path.lstrip("./"), code_root, token), i
+                    last_cite, last_cite_line = (rel_cited(path), code_root, token), i
     problems += gitleaks_docs(root, names)
     return problems, n_cite, n_exc
 
@@ -10539,7 +10562,7 @@ def limits_check(ctx, ldir=None, code=None, over=None, env_only=False):
             ok = False
             for tok, a, b in cites:
                 root, rel, err = cited_root(ctx, code, tok)
-                text = read(os.path.join(root, rel.lstrip("./")), None) if root and not err else None
+                text = read(os.path.join(root, rel_cited(rel)), None) if root and not err else None
                 if text is None:
                     continue
                 lines_ = text.splitlines()
@@ -10556,7 +10579,7 @@ def limits_check(ctx, ldir=None, code=None, over=None, env_only=False):
                     if not a:
                         continue  # a whole file or a pointer: no lines to compare
                     root, rel, err = cited_root(ctx, code, tok)
-                    text = read(os.path.join(root, rel.lstrip("./")), None) if root and not err else None
+                    text = read(os.path.join(root, rel_cited(rel)), None) if root and not err else None
                     for l in (text or "").splitlines()[int(a) - 1:int(b or a)]:
                         k = re.sub(r"\s+", "", l)
                         if len(k) >= 12 and re.search(r"\d", k):
@@ -12177,8 +12200,8 @@ def zap_web_plan(ctx, target, scope, report):
                                                           "browserId": "firefox-headless"}})
     if full:  # the passive rules go on during the attack; their queue is waited for once, at the end
         policy = {"defaultStrength": "low", "defaultThreshold": "medium"}
-        if zap_disabled_rules(ctx):
-            policy["rules"] = [{"id": int(i), "strength": "off"} for i in zap_disabled_rules(ctx)]
+        if zap_disabled_rules(ctx):  # a rule's alert threshold Off leaves it out; its strength has no Off
+            policy["rules"] = [{"id": int(i), "threshold": "off"} for i in zap_disabled_rules(ctx)]
         jobs.append({"type": "activeScan", "parameters": {"context": "fx-affected",
                                                           "maxScanDurationInMins": zap_affected_minutes(ctx),
                                                           "threadPerHost": zap_threads(ctx, "web")},
@@ -18678,7 +18701,7 @@ def design_site_fetch(ctx, job, top, text):
         mine, left = [], DESIGN_SITE_MAX_BYTES
         for f in files:
             parts = f.split("/")
-            if not f or f.startswith("/") or any(x in ("", ".", "..") for x in parts) or \
+            if not f or f.startswith("/") or any(x in ("", ".", "..") or x.lower() == ".git" for x in parts) or \
                     not all(re.match(r"^[\w. -]+$", x) for x in parts):
                 mine.append("%s: not a plain file name, left out" % f[:80])
                 continue
@@ -21111,9 +21134,10 @@ def zap_disabled_rules(ctx):
 
 
 def zap_rules_text(ctx):
-    """The packaged scans' rules file turning security.zap_disable_rules off, or None."""
+    """The packaged scans' rules file turning security.zap_disable_rules off, or None. Its levels are PASS, IGNORE,
+    INFO, WARN and FAIL (any other stops the scan before it starts, exit 3); an active rule set to IGNORE is not run."""
     ids = zap_disabled_rules(ctx)
-    return "".join("%s\tOFF\t(security.zap_disable_rules)\n" % i for i in ids) if ids else None
+    return "".join("%s\tIGNORE\t(security.zap_disable_rules)\n" % i for i in ids) if ids else None
 
 
 def zap_runs(ctx, target, api_file=None, web_plan=None):
@@ -23427,6 +23451,14 @@ def doctor_checks(ctx, issue=None, session=True, live=False):
     nope = skill_feedback_ready()
     add("GitHub login for notes on the skill (gh auth login)", not nope,
         "logged in" if not nope else "%s: %s" % (nope["why"], nope.get("command") or "; ".join(nope.get("install") or [])))
+    if live:  # an install some releases behind meets again what those releases fixed
+        latest = skill_latest() if not nope else None
+        behind = skill_behind() if latest else None
+        add("the skill is its latest release (advice)", True,
+            "%s here, %s is out: %s" % (VERSION, latest, behind["how"]) if behind else
+            "%s, the latest" % VERSION if latest and version_key(latest) == version_key(VERSION) else
+            "%s (the latest release is %s)" % (VERSION, latest) if latest else
+            "not checked: gh could not read the skill's repository now")
     if ctx.cfg and live:
         long_ = doc_long_files(ctx)
         by_hand = [logic_split_advice(f) for f, _ in long_ if f.startswith("logic/") and f.count("/") != 2]
@@ -29679,6 +29711,8 @@ def safe_unzip(path, dest):
                         (i.external_attr >> 16) & 0o170000 == 0o120000:
                     raise FxError("%s holds an unsafe entry: %s" % (path, i.filename), code=3)
             for i in names:
+                if any(p_.lower() == ".git" for p_ in i.filename.replace("\\", "/").split("/")):
+                    continue  # a package zipped with its git folder: git run in there would take its config and hooks
                 # many archivers write UTF-8 names without saying so; read as CP437, "Quản trị" would be garbled
                 if not i.flag_bits & 0x800:
                     try:
@@ -31829,9 +31863,9 @@ def cited_root(ctx, code, token):
         if len(names) > 1 and PATH_EXT_RE.search(rest):
             return None, rest, "%s is not one of the repositories (%s)" % (name, ", ".join(names))
     if len(names) > 1:
-        found = [n for n in names if code.get(n) and os.path.exists(os.path.join(code[n], token.lstrip("./")))]
+        found = [n for n in names if code.get(n) and os.path.exists(os.path.join(code[n], rel_cited(token)))]
         if not PATH_EXT_RE.search(token) and not any(
-                os.path.exists(os.path.join(code[n], token.lstrip("./").split("/")[0])) for n in code if code.get(n)):
+                os.path.exists(os.path.join(code[n], rel_cited(token).split("/")[0])) for n in code if code.get(n)):
             return None, token, None  # `a.b/c`-style text that is not a folder of any repository
         return None, token, "write it as <repo>:%s: this project has several repositories (%s)%s" % (
             token, ", ".join(names), "; found in %s" % ", ".join(found) if found else "")
@@ -32002,7 +32036,7 @@ def factory_setup_scripts(ctx):
     got = set()
     for v in [ctx.c("setup")] + [ctx.rc(n, "setup") for n in ctx.repo_names()]:
         for m in re.finditer(r"((?:[\w.-]+/)*[\w.-]+\.(?:sh|bash))\b", str(v or "")):
-            got.add(m.group(1).lstrip("./"))
+            got.add(rel_cited(m.group(1)))
     return got
 
 
@@ -32189,7 +32223,7 @@ def finding_places(line, repos, roots=None):
         elif default or len(repos) <= 1:
             found.append((default, path))
         else:
-            have = [n for n in repos if os.path.isfile(os.path.join((roots or {}).get(n) or "", path.lstrip("./")))
+            have = [n for n in repos if os.path.isfile(os.path.join((roots or {}).get(n) or "", rel_cited(path)))
                     and (roots or {}).get(n)]
             found.append((have[0] if len(have) == 1 else "", path))
     return found
@@ -32298,7 +32332,7 @@ def cite_prefix(ctx, repo):
                 if any(os.path.exists(os.path.join(r, token)) for r in (os.path.dirname(path), top)):
                     return m.group(0)  # a link to another document, as fx knowledge check and logic check read it
                 if factory_path(ctx, token, {repo: code}) or \
-                        not os.path.exists(os.path.join(code, token.lstrip("./"))):
+                        not os.path.exists(os.path.join(code, rel_cited(token))):
                     return m.group(0)
                 n += 1
                 return "`%s:%s" % (repo, m.group(0)[1:])
@@ -33665,7 +33699,8 @@ def skill_note_line(job, agent):
             "happened in this run) and `## Change` (what to write or do instead) and run `%s skill-note --job %s "
             "--agent %s --title \"<what should change>\" --where <plugin file or fx command> --file <note>`. It becomes "
             "a public GitHub issue: write it in general words, never paste this project's code, names, links, page or "
-            "route paths, or data. "
+            "route paths, or data. When fx answers with `similar` issues, read them and run it again with --same "
+            "<number> or --new; `outdated` means it is not posted. "
             "At most one note per run, and none when nothing really needs changing." % (FX_CMD, job["id"], agent))
 
 
@@ -33799,6 +33834,171 @@ def skill_note_fp(where, title):
     return hashlib.sha1(key.encode("utf-8")).hexdigest()[:12]
 
 
+# The skill's latest release, and the issues a note may repeat. Of the first 77 issues, about one in four repeated an
+# earlier one in other words, or came from an install a few releases behind about what those releases had fixed.
+SKILL_VERSION_FILE = "plugins/auto-factory/skills/code/VERSION"  # in SKILL_FEEDBACK_REPO, on its default branch
+SKILL_LATEST_SEC = 6 * 3600  # how long a release fx read stays true on this machine (an hour when none could be read)
+SKILL_NOTE_ISSUES = 200  # the latest issues of the skill's repository a note is compared with
+SKILL_NOTE_SIMILAR = 0.45  # how alike a note and an issue are before the agent is asked whether they are the same
+SKILL_NOTE_STOP = frozenset("""
+a an the and or of to in on for with without by at as is are be not no it its this that these those from into than
+then when while which who what how why only one two all any every more most less fx skill job jobs gate run runs ran
+can cannot does do did never ever after before still also there their them they his her has have had was were will
+would should could but if else so such way get gets got make makes made use uses used new old same other another
+each per via""".split())
+
+
+def version_key(v):
+    """(3, 24, 0) of "3.24.0", or None when v is not a version (a development copy says "dev")."""
+    m = re.fullmatch(r"v?(\d+)\.(\d+)(?:\.(\d+))?", str(v or "").strip())
+    return tuple(int(x or 0) for x in m.groups()) if m else None
+
+
+def skill_update_how():
+    """How this install of the skill is brought to the latest release."""
+    if os.path.basename(SKILL_DIR) == "auto-factory-code":  # install.sh copied it into ~/.claude/skills
+        return ("in the clone of the skill's repository: git pull, then bash install.sh; then a new Claude Code "
+                "session, and /auto-factory:code init in each factory repository")
+    return ("claude plugin marketplace update code-factory, then claude plugin update auto-factory@code-factory; then a "
+            "new Claude Code session (or /reload-plugins), and /auto-factory:code init in each factory repository")
+
+
+def skill_latest(gh=None):
+    """The skill's latest release: the VERSION its repository's default branch holds, read through gh (logged in for
+    the notes), or None when it cannot be read now. What was read stays true on this machine for SKILL_LATEST_SEC (an
+    hour when nothing could be read), so fx asks GitHub at most that often. FX_SKILL_LATEST stands in for it (empty:
+    unknown)."""
+    if "FX_SKILL_LATEST" in os.environ:
+        return os.environ["FX_SKILL_LATEST"].strip() or None
+    path = os.path.join(skill_notes_dir(), "latest.json")
+    try:
+        with open(path) as f:
+            seen = json.load(f)
+        if time.time() - float(seen["at"]) < (SKILL_LATEST_SEC if seen.get("version") else 3600):
+            return seen.get("version") or None
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        pass
+    version = None
+    gh = gh or shutil.which("gh")
+    if gh:
+        try:
+            r = run_sep([gh, "api", "--hostname", "github.com", "repos/%s/contents/%s" % (
+                SKILL_FEEDBACK_REPO, SKILL_VERSION_FILE)], timeout=15)  # github.com even where GH_HOST names another
+            if r.returncode == 0:
+                got = base64.b64decode(json.loads(r.stdout or "{}").get("content") or "").decode("utf-8").strip()
+                version = got if version_key(got) else None
+        except (OSError, ValueError, TypeError, AttributeError, subprocess.TimeoutExpired):
+            version = None
+    try:
+        os.makedirs(skill_notes_dir(), exist_ok=True)
+        write_atomic(path, json.dumps({"version": version, "at": time.time()}) + "\n")
+    except OSError:
+        pass
+    return version
+
+
+def skill_behind(gh=None):
+    """{installed, latest, how} when a newer release of the skill is out than this install, else None."""
+    latest = skill_latest(gh)
+    mine, theirs = version_key(VERSION), version_key(latest)
+    if not (mine and theirs and mine < theirs):
+        return None
+    return {"installed": VERSION, "latest": latest, "how": skill_update_how()}
+
+
+def skill_note_issues(gh):
+    """The latest issues of the skill's repository, open and closed ([{number, title, state, url, body}]), or [] when
+    gh cannot list them now."""
+    try:
+        r = run_sep([gh, "issue", "list", "-R", SKILL_FEEDBACK_REPO, "--state", "all", "--limit", str(SKILL_NOTE_ISSUES),
+                     "--json", "number,title,state,url,body"], timeout=60)
+        got = json.loads(r.stdout or "[]") if r.returncode == 0 else []
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return []
+    return [i for i in got if isinstance(i, dict) and isinstance(i.get("number"), int)] if isinstance(got, list) else []
+
+
+def skill_note_fp_of(body):
+    """The fingerprint fx skill-note left at the foot of an issue it posted, or None."""
+    m = re.search(r"fx-note: ([0-9a-f]{12})\b", body or "")
+    return m.group(1) if m else None
+
+
+def skill_note_words(text):
+    """The words of a title or a problem that tell one from another: lower case, no common words, no plural s."""
+    found = set()
+    for w in re.findall(r"[a-z][a-z0-9_.-]*[a-z0-9]|[a-z]", (text or "").lower()):
+        w = w.strip(".-_")
+        if len(w) < 3 or w in SKILL_NOTE_STOP:
+            continue
+        found.add(w[:-1] if w.endswith("s") and len(w) > 4 and not w.endswith("ss") else w)
+    return found
+
+
+def skill_note_places(text):
+    """The parts of the skill a text names: fx commands, instruction files, fx's own function names."""
+    t = (text or "").lower()
+    return (set(re.findall(r"\bfx\s+([a-z][a-z-]*)", t)) | set(re.findall(r"[\w-]+\.md\b", t)) |
+            set(re.findall(r"\b([a-z]+_[a-z_]+)\b", t)))
+
+
+def skill_note_problem(body):
+    """The problem an issue states: its ## Problem part, else its first words."""
+    m = re.search(r"^##\s*Problem\s*$(.*?)(?=^##\s|\Z)", body or "", re.S | re.M)
+    return (m.group(1) if m else body or "")[:600]
+
+
+def skill_note_similar(title, where, problem, issues):
+    """The issues that may be the same problem as a note, best first, at most 3: their titles share words (out of the
+    shorter title's), their problems share words (out of both), and they name the same part of the skill. Tried on the
+    repository's own issues: 17 of the 19 that repeated an earlier one found it, and 9 of the 58 others were shown an
+    issue to rule out."""
+    t, p = skill_note_words(re.sub(r"^\[skill\]\s*", "", title)), skill_note_words(problem[:600])
+    w = skill_note_places(where + " " + title)
+    scored = []
+    for i in issues:
+        it = skill_note_words(re.sub(r"^\[skill\]\s*", "", i.get("title") or ""))
+        if not it or not t:
+            continue
+        body = i.get("body") or ""
+        ip = skill_note_words(skill_note_problem(body))
+        m = re.search(r"\*\*Where:\*\*\s*`([^`]*)`", body)
+        iw = skill_note_places((m.group(1) if m else "") + " " + (i.get("title") or ""))
+        s = 0.6 * len(t & it) / min(len(t), len(it)) + 1.2 * len(p & ip) / max(1, len(p | ip)) + (0.15 if w & iw else 0)
+        if s >= SKILL_NOTE_SIMILAR:
+            scored.append((s, i))
+    return [i for _, i in sorted(scored, key=lambda x: -x[0])[:3]]
+
+
+def skill_note_fixed_in(gh, issue):
+    """The newest release of this skill the comments on a closed issue name (Fixed in 3.18.0, Released in 3.15.0),
+    newer than the one it was seen on; None when they name none."""
+    try:
+        r = run_sep([gh, "issue", "view", str(issue["number"]), "-R", SKILL_FEEDBACK_REPO, "--json", "comments"],
+                    timeout=60)
+        comments = json.loads(r.stdout or "{}").get("comments") or [] if r.returncode == 0 else []
+    except (OSError, ValueError, AttributeError, subprocess.TimeoutExpired):
+        return None
+    m = re.search(r"\*\*Skill version:\*\*\s*(\S+)", issue.get("body") or "")
+    seen, major = version_key(m.group(1)) if m else None, (version_key(VERSION) or (None,))[0]
+    named = [version_key(v) for c in comments if isinstance(c, dict)
+             for v in re.findall(r"\b\d+\.\d+\.\d+\b", c.get("body") or "")]
+    named = [v for v in named if v and (major is None or v[0] == major) and (not seen or v > seen)]
+    return "%d.%d.%d" % max(named) if named else None
+
+
+def skill_note_brief(gh, issue):
+    """An issue as a note's answer shows it."""
+    closed = str(issue.get("state") or "").lower() == "closed"
+    got = {"number": issue["number"], "title": issue.get("title"), "state": "closed" if closed else "open",
+           "url": issue.get("url") or "https://github.com/%s/issues/%d" % (SKILL_FEEDBACK_REPO, issue["number"])}
+    if closed and gh:
+        fixed = skill_note_fixed_in(gh, issue)
+        if fixed:
+            got["fixed_in"] = fixed
+    return got
+
+
 def skill_note_book():
     p = os.path.join(skill_notes_dir(), "sent.json")
     try:
@@ -33859,6 +34059,17 @@ def skill_note_gh():
                       why, "; ".join(admin_commands("gh")) or "see https://cli.github.com"))
 
 
+def skill_note_gh_ready():
+    """(gh's path when it is there, installed by fx when missing, and logged in to GitHub, else None; what fx did to get
+    it, to tell)."""
+    gh, said = skill_note_gh()
+    try:
+        ready = bool(gh) and run_sep([gh, "auth", "status", "--hostname", "github.com"], timeout=60).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        ready = False
+    return (gh if ready else None), (said if gh else None)
+
+
 def skill_feedback_ready():
     """None when this machine can post notes on the skill (gh there, installed by fx when missing, and logged in to
     GitHub); else what to tell the user."""
@@ -33881,17 +34092,23 @@ def skill_feedback_required(what):
 
 
 def skill_note_send(gh, note):
-    """Post one note: a comment on the open issue of the same note, or a new issue. Returns its link."""
+    """Post one note: a comment on the issue it repeats (the one the agent named with --same, else the issue of the
+    same note, open or closed), or a new issue. Returns its link."""
     with tempfile.TemporaryDirectory() as tmp:
         body = os.path.join(tmp, "body.md")
-        found = run_sep([gh, "issue", "list", "-R", SKILL_FEEDBACK_REPO, "--state", "open", "--search",
-                         "%s in:body" % note["fp"], "--json", "number,url", "--limit", "1"], timeout=60)
-        try:
-            hit = (json.loads(found.stdout or "[]") or [None])[0] if found.returncode == 0 else None
-        except ValueError:
-            hit = None
+        hit = note.get("to")
+        if not hit:  # GitHub's search reaches issues older than the ones a note was compared with
+            found = run_sep([gh, "issue", "list", "-R", SKILL_FEEDBACK_REPO, "--state", "all", "--search",
+                             "%s in:body" % note["fp"], "--json", "number,url,state", "--limit", "1"], timeout=60)
+            try:
+                hit = (json.loads(found.stdout or "[]") or [None])[0] if found.returncode == 0 else None
+            except ValueError:
+                hit = None
         if hit:
-            write_atomic(body, "Seen again, in another run.\n\n%s\n" % note["evidence_md"])
+            closed = str(hit.get("state") or "").lower() == "closed"
+            write_atomic(body, "%s\n\n%s\n" % (
+                ("Seen again on skill version %s, after this issue was closed." if closed else
+                 "Seen again, in another run (skill version %s).") % note.get("version", VERSION), note["evidence_md"]))
             r = run_sep([gh, "issue", "comment", str(hit["number"]), "-R", SKILL_FEEDBACK_REPO, "--body-file", body],
                         timeout=60)
             if r.returncode != 0:
@@ -33921,7 +34138,17 @@ def skill_note_push(ctx):
         return [], {"why": "gh is not logged in to GitHub", "ask_user": SKILL_NOTE_LOGIN_WHY,
                     "command": "gh auth login"}, notes
     sent, book = [], skill_note_book()
+    latest = version_key(skill_latest(gh))
     for path, note in waiting:
+        written = version_key(note.get("version"))
+        if latest and written and written < latest:
+            # it waited on this machine while a newer release came out, which may have changed what it is about
+            old = os.path.join(skill_notes_dir(), "old")
+            os.makedirs(old, exist_ok=True)
+            os.replace(path, os.path.join(old, os.path.basename(path)))
+            notes.append("not posted: \"%s\" was written on skill version %s, and %s is out; post it again if it still "
+                         "happens there (kept in %s)" % (note.get("title"), note["version"], "%d.%d.%d" % latest, old))
+            continue
         try:
             url, kind = skill_note_send(gh, note)
         except (FxError, OSError, subprocess.TimeoutExpired) as e:
@@ -33936,8 +34163,17 @@ def skill_note_push(ctx):
 
 def cmd_skill_note(ctx, a):
     """A note on what the skill (its instructions, an agent's instructions, fx) should change, from an agent that met
-    the problem in a real run. Posted as a public issue on the skill's repository, without anything private."""
-    queued = None
+    the problem in a real run. Posted as a public issue on the skill's repository, without anything private.
+
+    Before it goes, fx compares it with the repository (when gh can reach it): a note from an install older than the
+    latest release is not posted (that release may have changed it: the user updates, and the note goes again only if
+    the problem is still there); the same note seen again (its fingerprint, open or closed issue) is a comment on its
+    issue; issues that may be the same problem are shown to the agent first, who answers --same <number> (a comment
+    there) or --new (a new issue that names them)."""
+    queued, said = None, None
+    if getattr(a, "same", None) and getattr(a, "new", False):
+        raise FxError("--same and --new go apart: --same <number> adds this note to that issue, --new posts it as a new "
+                      "one", code=3)
     if not a.push:
         if not (a.title and a.where and a.file):
             raise FxError("fx skill-note needs --title, --where and --file (or --push to post the notes that wait)")
@@ -33974,16 +34210,50 @@ def cmd_skill_note(ctx, a):
         where = skill_note_scrub(ctx, a.where.strip().strip("`"))
         title = skill_note_scrub(ctx, re.sub(r"\s+", " ", a.title).strip())[:100]
         step = re.sub(r"[^a-z0-9-]", "", (a.agent or "").lower())[:30]
+        hit = {"number": a.same} if getattr(a, "same", None) else None  # kept when the note has to wait for gh
+        related, issues = [], []
+        gh, said = skill_note_gh_ready()
+        if gh:  # else the note waits, and is posted later with what fx can still check then (skill_note_push)
+            behind = skill_behind(gh)
+            if behind:
+                out({"ok": True, "posted": False, "outdated": True, "installed": behind["installed"],
+                     "latest": behind["latest"], "update": behind["how"], "notes": [said] if said else [],
+                     "note_file": os.path.abspath(os.path.expanduser(a.file)),
+                     "next": "go on with the job: the note is not posted, since this install is %s and %s is out, which "
+                             "may already have changed it. Tell the user in one line that the skill is out of date and "
+                             "how to update it (update), between jobs. After the update, post the note again only if "
+                             "the problem still happens" % (behind["installed"], behind["latest"])})
+                return
+            issues = skill_note_issues(gh)
+            if hit:  # --same: that issue as the list has it (open or closed)
+                hit = next((i for i in issues if i["number"] == hit["number"]), None) or hit
+            else:
+                hit = next((i for i in issues if skill_note_fp_of(i.get("body")) == fp), None)
+            if not hit:
+                similar = skill_note_similar(title, where, clean["Problem"], issues)
+                if similar and not getattr(a, "new", False):
+                    out({"ok": True, "posted": False, "similar": [skill_note_brief(gh, i) for i in similar],
+                         "notes": [said] if said else [],
+                         "next": "read each (its url, or gh issue view <number> -R %s). When one is this same problem, "
+                                 "run the same command again with --same <number>: your evidence is added to it as a "
+                                 "comment, also to a closed one (the problem is back on %s). When none is, run it again "
+                                 "with --new" % (SKILL_FEEDBACK_REPO, VERSION)})
+                    return
+                related = [i["number"] for i in similar]
         head = ["**Where:** `%s`" % where, "**Skill version:** %s" % VERSION]
         if step:
             head.append("**Step:** %s" % step)
         body = "\n".join(head + ["", "## Problem", "", clean["Problem"], "", "## Evidence", "", clean["Evidence"], "",
-                                 "## Suggested change", "", clean["Change"], "", "---",
-                                 "Posted by `fx skill-note` from a factory run. The project's names, links, ticket "
-                                 "keys, paths and secrets were removed before posting; nothing about the user or the "
-                                 "machine is included. fx-note: %s" % fp, ""])
-        note = {"fp": fp, "title": "[skill] " + title, "body": body,
+                                 "## Suggested change", "", clean["Change"], ""] + (
+            ["Issues that looked alike, which the agent found to be other problems: %s" % ", ".join(
+                "#%d" % n for n in related), ""] if related else []) + [
+            "---", "Posted by `fx skill-note` from a factory run. The project's names, links, ticket keys, paths and "
+                   "secrets were removed before posting; nothing about the user or the machine is included. fx-note: "
+                   "%s" % fp, ""])
+        note = {"fp": fp, "title": "[skill] " + title, "body": body, "version": VERSION,
                 "evidence_md": "## Evidence\n\n%s\n\n## Suggested change\n\n%s" % (clean["Evidence"], clean["Change"])}
+        if hit:
+            note["to"] = {k: hit.get(k) for k in ("number", "url", "state") if hit.get(k) is not None}
         queued = skill_note_queue(note)
         book.setdefault("days", {})[day] = book.get("days", {}).get(day, 0) + 1
         book["days"] = {d: n for d, n in book["days"].items() if d >= (
@@ -33992,6 +34262,7 @@ def cmd_skill_note(ctx, a):
             book.setdefault("jobs", {}).setdefault(job_key, []).append(fp)
         skill_note_book_save(book)
     sent, blocked, notes = skill_note_push(ctx)
+    notes = ([said] if said and said not in notes else []) + notes
     res = {"ok": True, "posted": bool(sent), "sent": sent, "waiting": len(skill_note_pending()), "notes": notes}
     if queued and not sent and not blocked:
         res["note"] = "the note waits and is posted with the next one (or fx skill-note --push)"
@@ -34051,7 +34322,7 @@ def repo_git_has(ctx, token):
         return True
     if "/" in token or re.search(r"\.(md|py|js|mjs|ts|tsx|jsx|vue|svelte|php|rb|go|rs|java|kt|cs|json|ya?ml|toml|"
                                   r"sql|html|css|scss|sh|xml|env|ini|cfg|lock|txt)$", token):
-        t = token.lstrip("./")
+        t = rel_cited(token)
         if git(["cat-file", "-e", "%s:%s" % (ref, t)], ctx.git(), check=False).returncode == 0:
             return True
         names = git(["ls-tree", "-r", "--name-only", ref], ctx.git(), check=False).stdout.splitlines()
@@ -34820,6 +35091,9 @@ def build_parser():
     s.add_argument("--where", help="the plugin file (skills/code/SKILL.md, agents/factory-builder.md) or fx command")
     s.add_argument("--file", help="the note: ## Problem, ## Evidence, ## Change")
     s.add_argument("--push", action="store_true", help="post the notes that wait (after gh auth login)")
+    s.add_argument("--same", type=int, metavar="NUMBER",
+                   help="the issue fx showed as similar is this same problem: add the note to it as a comment")
+    s.add_argument("--new", action="store_true", help="none of the issues fx showed as similar is this problem: post it")
     s.set_defaults(fn=cmd_skill_note)
     s = sub.add_parser("board", help="write the factory board (an HTML page of all jobs on this machine)")
     s.add_argument("--open", action="store_true", help="open it in the browser")
