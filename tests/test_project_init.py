@@ -228,6 +228,7 @@ class ConvertTest(InitCase):
         self.assertNotIn("feature", rows[0])
         job = self.ok("show", "T-1")
         self.assertEqual(job["repos"]["shop"]["branch"], "factory/T-1-old")
+        self.ok("stage", "T-1", "review", "--force")
         prompt = prompt_text(self.ok("ctx", "T-1", "--agent", "code"))
         self.assertNotIn("api-notes", prompt)
         self.assertNotIn("/somewhere/else", prompt)

@@ -105,6 +105,11 @@ function slug(s) {
 // What fx says about measuring against the design: { packages: [{ root, version, codes }], viewport, why }. Each root is
 // a folder laid out like a test repository (autotest.json, web/autotest/uicheck, web/lib/ui-profile*) for one design
 // package, so the comparer runs as it is; codes are the states that package has.
+// A screen whose accessibility was not scanned, by name: ui.md lists them all, so a PASS never hides one.
+function skippedA11y(report, page, why) {
+  (report.a11y_skipped = report.a11y_skipped || []).push({ page, why });
+}
+
 function designSetup() {
   const file = process.env.FACTORY_UI_DESIGN;
   if (!file) return { why: 'no design setup for this run' };
@@ -437,7 +442,7 @@ async function run(fn) {
           });
           for (const v of res) report.a11y.push(Object.assign({ page: prefix + name, url: page.url() }, v));
         } else if (!axe) {
-          report.a11y_skipped = 'axe-core not installed (fx tools install playwright)';
+          skippedA11y(report, prefix + name, 'axe-core not installed (fx tools install playwright)');
         }
         save();
       },
@@ -601,7 +606,7 @@ async function runMobile(fn) {
         try {
           const c = await AP.capture(app, device);
           for (const v of AP.a11yOf(c.R0.nodes, c.platform)) report.a11y.push(Object.assign({ page: name, url: device.key }, v));
-        } catch (e) { report.a11y_skipped = 'the screen could not be read: ' + String(e && e.message || e).split('\n')[0]; }
+        } catch (e) { skippedA11y(report, name, 'the screen could not be read: ' + String(e && e.message || e).split('\n')[0]); }
       }
       await crashes();
       save();

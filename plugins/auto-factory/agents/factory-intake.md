@@ -105,7 +105,7 @@ need them all. Judge it from what you found in the code: with ACCEPT and
 `RISK: low`, write `LANE: light` and a `SKIP:` line naming the steps that would
 add nothing for **this** change, from `spec`, `planner`, `app` (the app, e2e,
 the UI check, and with it ZAP and the permission table), `zap`, `permissions`,
-`reviewers` (all of them) or one of `code`, `security`, `ux`, `ui`, `fit`, and
+`reviewers` (all of them) or one of `code`, `security`, `ux`, `ui`, `seo`, `fit`, and
 `approver`. The builder and the checks script always run. Say in `## Lane`, for
 each step you skip, why it adds nothing here; with `spec` skipped, write the
 `## Acceptance criteria` yourself (numbered, testable), since nobody else will.

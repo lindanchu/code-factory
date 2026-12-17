@@ -254,6 +254,7 @@ available agents.
 | code | `factory-reviewer-code` |
 | ux | `factory-reviewer-ux` |
 | ui | `factory-reviewer-ui` |
+| seo | `factory-reviewer-seo` (a reviewer the gate lists when `seo.web` is `yes`, the job changes a screen and the claude-seo plugin is installed) |
 | approver | `factory-approver` |
 | judge | `factory-judge` |
 | verifier | `factory-security-verifier` |
@@ -1433,7 +1434,9 @@ ask`: it goes into the design first).
    shared contract, and that nothing of the issue fell between them, and writes
    `review-fit.md` with a verdict like the others. They share the job's app the
    gate started, with the data it seeded: never stop or restart it during the
-   round. `fx app down|restart <job>` is refused (exit code 3, `used_by`) while a
+   round. `seo`, when listed, runs the claude-seo plugin's own skill on the public pages the job changed; when its
+   review has something under `## Not checked` that the person can fix (its runtime is not set up), tell them in one line.
+   `fx app down|restart <job>` is refused (exit code 3, `used_by`) while a
    reviewer of the round has no review file yet; `--force` only when none of
    them runs any more. fx pr stops the app.
 2. When they have all finished, `python3 ${CLAUDE_SKILL_DIR}/fx verdicts <job>`.

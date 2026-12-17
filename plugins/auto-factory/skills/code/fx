@@ -41,6 +41,7 @@ import shlex
 import shutil
 import signal
 import socket
+import ssl
 import stat
 import subprocess
 import time
@@ -89,9 +90,11 @@ MOVES = {
 MODEL_RANK = {"haiku": 0, "sonnet": 1, "opus": 2, "fable": 3}
 MIN_MODEL = "sonnet"  # hard floor, config cannot go lower
 ALL_REVIEWERS = ["security", "code", "ux", "ui"]
-REVIEW_ROLES = ALL_REVIEWERS + ["fit"]  # fit: a job changing several repositories, checked across them
+# fit: a job changing several repositories, checked across them; seo: a website people find through search engines
+REVIEW_ROLES = ALL_REVIEWERS + ["fit", "seo"]
 REVIEWER_AGENTS = {"security": "factory-reviewer-security", "code": "factory-reviewer-code",
-                   "ux": "factory-reviewer-ux", "ui": "factory-reviewer-ui", "fit": "factory-fit-checker"}
+                   "ux": "factory-reviewer-ux", "ui": "factory-reviewer-ui", "fit": "factory-fit-checker",
+                   "seo": "factory-reviewer-seo"}
 FIRST_LINE = {
     "intake": ("intake.md", re.compile(r"^INTAKE:\s*(ACCEPT|NEEDS-INFO|REJECT)\s*$")),
     "spec": ("spec.md", re.compile(r"^SPEC:\s*(READY|NEEDS-INFO)\s*$")),
@@ -115,7 +118,7 @@ REPO_KEY_GLOBS = ("setup", "copy_into_worktree", "copy_from", "clone", "clone.*"
                   "*_paths", "security.semgrep_exclude", "security.accepted_rules", "security.zap_*", "security.scanners",
                   "security.scanners.*", "ui_checks", "ui_checks.*", "pr.provider", "baselines", "baselines.*",
                   "learning.knowledge_map", "ports", "ports.*", "*_timeout_sec", "mobile", "mobile.*",
-                  "desktop", "desktop.*", "review.checks", "sandbox", "sandbox.*") + REPO_ONLY_KEYS
+                  "desktop", "seo", "seo.*", "desktop.*", "review.checks", "sandbox", "sandbox.*") + REPO_ONLY_KEYS
 # What a job keeps for each of its repositories (job.json's repos{}); everything else of a job is project-wide.
 JOB_REPO_FIELDS = ("branch", "worktree", "base_branch", "base_ref", "target_branch", "setup_done", "checks_passed_at",
                    "pushed_head", "pr_url", "pr_hint", "secret_reset_to", "secret_bounces", "clone_removed_at", "clone_leftover",
@@ -844,6 +847,8 @@ class Ctx:
         if not force and to not in MOVES.get(frm, set()):
             raise FxError("illegal move %s -> %s for %s" % (frm, to, job["id"]))
         job["stage"] = to
+        if to in TERMINAL:
+            close_runs(job, rest=True)  # the job is over: no agent of it is at work any more
         self.save(job, note or ("%s -> %s" % (frm, to)))
         if to in JOB_BOX_REST_STAGES or to == "rejected":  # waiting for a person, or over: its boxes stop or go
             job_boxes_rest(self, job["id"], end=to == "rejected")
@@ -1575,9 +1580,113 @@ def route(ctx, job):
         reviewers += [r for r in ctx.c("reviewers.ui", ["ux", "ui"]) if r in ALL_REVIEWERS and r not in reviewers]
     if fit:  # two or more repositories change: whether they work with each other
         reviewers.append("fit")
+    if seo_wanted(ctx, job) and seo_plugin():
+        reviewers.append("seo")
+        models["seo"] = clamp_model(table.get("seo", floor), floor)
     job["models"] = models
     job["reviewers"] = reviewers
+    job.pop("lane_reviewers", None)  # the light lane chooses again from this list (lane_reviewers)
     return models, reviewers
+
+
+# The SEO skill is a plugin of its own (claude-seo), used as it is: fx only knows whether it is installed, and the SEO
+# reviewer calls it. No rule of SEO is written here.
+SEO_PLUGIN = "claude-seo@agricidaniel-claude-seo"
+SEO_MARKETPLACE = "AgriciDaniel/claude-seo"
+SEO_INSTALL = "/auto-factory:code install installs it, with the user's yes"
+
+
+def seo_plugin():
+    """The folder of the claude-seo plugin installed for this user, or None."""
+    home = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude")
+    try:
+        plugins = json.loads(read(os.path.join(home, "plugins", "installed_plugins.json"), "") or "{}").get("plugins") or {}
+        rows = plugins.get(SEO_PLUGIN) or []
+        return next((r["installPath"] for r in reversed(rows) if isinstance(r, dict) and r.get("installPath")
+                     and os.path.isdir(r["installPath"])), None)
+    except (ValueError, AttributeError, TypeError):
+        return None
+
+
+def seo_wanted(ctx, job):
+    """Whether the job changes a website people find through search engines: seo.web is yes (init asks) for the
+    repository whose screens it changes, and fx can run its app."""
+    if "ui" not in (job.get("surfaces") or []) or not ctx.cfg:
+        return False
+    uctx = repo_ctx(ctx, ui_repo(ctx, job))
+    return uctx.c("seo.web") == "yes" and bool(uctx.c("app.up")) and not mobile_conf(uctx)
+
+
+def seo_any(ctx):
+    """Whether a website of this factory does SEO (seo.web)."""
+    if not ctx or not ctx.cfg:
+        return False
+    return any(ctx.rc(n, "seo.web") == "yes" for n in ctx.repo_names()) if ctx.repos else ctx.c("seo.web") == "yes"
+
+
+def seo_skip_note(ctx, job):
+    """A website with SEO whose reviewer cannot run here: said with the round's other skipped checks."""
+    if seo_wanted(ctx, job) and not seo_plugin():
+        job["skipped_checks"].append("SEO review skipped: the claude-seo plugin is not installed on this machine (%s)"
+                                     % SEO_INSTALL)
+
+
+def seo_state():
+    """(ready, what is missing, version) of the SEO skill: the plugin installed, and its own runtime set up (its doctor)."""
+    root = seo_plugin()
+    if not root:
+        return False, "not installed", None
+    try:
+        p = run([os.path.join(root, "scripts", "claude-seo"), "doctor", "--json"], check=False, timeout=60)
+        st = json.loads((p.stdout or "")[(p.stdout or "").find("{"):] or "{}")
+    except (OSError, ValueError, subprocess.SubprocessError):
+        p, st = None, {}
+    if st.get("ready"):
+        return True, "", str(st.get("plugin_version") or "") or None
+    why = "; ".join(map(str, st.get("reasons") or [])) or ((p.stdout or "").strip()[-300:] if p else "")
+    return False, "installed, but not set up (%s)" % (why or "its own doctor did not answer"), None
+
+
+def seo_doctor_words():
+    """What fx doctor says of the SEO skill."""
+    ok, why, version = seo_state()
+    if ok:
+        return "claude-seo %s is ready: a job that changes a page gets an SEO review" % (version or "")
+    return "claude-seo is %s: fx install run --names claude-seo, with the user's yes" % why
+
+
+def claude_cli():
+    """The claude command: the one this session runs on (the editor's extension ships its own), else the one on PATH."""
+    own = os.environ.get("CLAUDE_CODE_EXECPATH")
+    return own if own and os.access(own, os.X_OK) and os.path.basename(own).startswith("claude") else shutil.which("claude")
+
+
+def install_seo():
+    """The claude-seo plugin as its author publishes it, then its own set-up (a Python environment and a browser of its
+    own). Only on the user's yes (fx install run --names claude-seo)."""
+    if not seo_plugin():
+        cli = claude_cli()
+        if not cli:
+            return False, "the claude command was not found"
+        # already added: says so, and the install below tells whether it can be used
+        added = run([cli, "plugin", "marketplace", "add", SEO_MARKETPLACE], check=False, timeout=300)
+        r = run([cli, "plugin", "install", SEO_PLUGIN], check=False, timeout=600)
+        if not seo_plugin():
+            return False, "claude plugin install failed: " + ((r.stdout or "").strip() or (added.stdout or "").strip())[-400:]
+    ok, why, version = seo_state()
+    if not ok:
+        r = run([os.path.join(seo_plugin(), "scripts", "claude-seo"), "setup"], check=False, timeout=1800)
+        ok, why, version = seo_state()
+        if not ok:
+            return False, "the plugin is there, its set-up failed: " + ((r.stdout or "").strip()[-400:] or why)
+    return True, "claude-seo %s is ready; the user types /reload-plugins (or opens a new session) so Claude sees it" % (
+        version or "")
+
+
+def seo_moved(ctx, job):
+    """Whether the job's reviewers no longer say what route would: seo.web was answered, or the plugin installed, since."""
+    full = job.get("lane_reviewers") or job.get("reviewers") or []
+    return (seo_wanted(ctx, job) and bool(seo_plugin())) != ("seo" in full)
 
 
 def builder_model(ctx, job):
@@ -1699,7 +1808,7 @@ class Jira:
         if data is not None:
             r.add_header("Content-Type", "application/json")
         try:
-            with urllib.request.urlopen(r, timeout=60) as resp:
+            with urllib.request.urlopen(r, timeout=60, context=https_context()) as resp:
                 payload = resp.read()
         except urllib.error.HTTPError as e:
             detail = e.read().decode("utf-8", "replace")[:500]
@@ -2875,7 +2984,7 @@ KNOWLEDGE_ROLES = {
     "overview.md": "*", "domain.md": "*", "rules.md": "*", "definition-of-done.md": "*",
     "architecture.md": "spec planner builder code approver judge fit",
     "conventions.md": "planner builder security code ux ui approver judge",
-    "stack.md": "planner builder security verifier code ux ui approver judge fit",
+    "stack.md": "planner builder security verifier code ux ui seo approver judge fit",
     "api.md": "spec planner builder code security verifier approver judge fit",
     "security.md": "intake spec builder security verifier approver",
     "ui.md": "spec builder ux ui",
@@ -3861,6 +3970,15 @@ def cmd_ctx(ctx, a):
     if job.get("repos_pending") and agent != "intake":
         raise FxError("%s waits for its repositories: %s first" % (job["id"], "fx result %s intake" % job["id"]
                       if job["repos_pending"] is True else "fx repos %s --base <repo>=<branch> ..." % job["id"]), code=3)
+    if agent in REVIEW_ROLES + ["verifier"] and job["stage"] != "review":
+        # a round starts when its gate passed. After a void or failed gate, or while one runs, a reviewer would read a
+        # round that is not there, and its run would stay open on the board
+        why = (job.get("void") or {}).get("why") if job["stage"] == "build" else None
+        raise FxError("no review round of %s is open (stage %s): %s starts after a gate that passed%s" % (
+            job["id"], job["stage"], "the %s" % ("security verifier" if agent == "verifier" else "%s reviewer" % agent),
+            ". The last gate did not count: %s. Run `fx gate %s` again first" % (why, job["id"]) if why else
+            ". Run `fx gate %s` first" % job["id"] if job["stage"] == "build" else ""), code=3,
+            extra={"next": "gate"} if job["stage"] == "build" else None)
     if agent in ("planner", "builder"):
         lane_take(ctx, job)  # no builder is started on files another job is still changing
     several = len(job_order(job)) > 1
@@ -3991,7 +4109,14 @@ def cmd_ctx(ctx, a):
                          % ", ".join(d_["unfetched"][:10]))
     apps = (job_apps(ctx, job) if ctx.repos else []) if several else (["app"] if rctx.c("app.up") else [])
     uctx = repo_ctx(ctx, ui_repo(ctx, job)) if several else rctx
-    if agent in ("builder", "ux", "ui") and uctx.c("ui_checks.enabled", True) and apps:
+    if agent == "seo":
+        lines.append("SEO skill: the claude-seo plugin, installed in %s; its skill for one page is claude-seo:seo-page. It "
+                     "refuses a local address unless CLAUDE_SEO_LOCAL_TARGETS names it: give each of its commands that "
+                     "opens the job's app CLAUDE_SEO_LOCAL_TARGETS=<host>:<port> of the app's URL" % (
+                         seo_plugin() or "(not found: see " + SEO_INSTALL + ")"))
+        lines.append("Pages search engines should show: %s" % (uctx.c("seo.pages") or
+                                                              "every page open without logging in"))
+    if agent in ("builder", "ux", "ui", "seo") and uctx.c("ui_checks.enabled", True) and apps:
         ui_dir = os.path.join(jd, "ui-c%d" % cand["k"] if cand else "ui")
         cand_arg = (" --candidate %d" % cand["k"]) if cand else (" --wp %s" % a.wp) if wp else ""
         seed_note = ("`--seed` first runs seed.sh to load the Test data scenario" if agent == "builder" else
@@ -4354,7 +4479,7 @@ def lane_set(ctx, job, text):
     if job.get("risk") != "low":
         return "LANE: light needs RISK: low; this job goes the whole way"
     if "ui" in (job.get("surfaces") or []):
-        kept = [x for x in skip if x in ("app", "ux", "ui")]
+        kept = [x for x in skip if x in ("app", "ux", "ui", "seo")]
         skip = [x for x in skip if x not in kept]
         if kept:
             said.append("the issue changes a screen: %s kept" % ", ".join(kept))
@@ -4404,7 +4529,7 @@ def lane_check(ctx, job):
             lines += sum(int(x) for x in parts[:2] if x.isdigit())
             name = os.path.basename(path)
             if match_any(path, rctx.c("ui_paths", []) or []):
-                for st in ("app", "ux", "ui"):
+                for st in ("app", "ux", "ui") + (("seo",) if rctx.c("seo.web") == "yes" else ()):
                     forced.setdefault(st, "%s is a screen's file (ui_paths)" % path)
             if match_any(path, rctx.c("sensitive_paths", []) or []):
                 for st in ("security", "approver"):
@@ -5457,6 +5582,7 @@ def gate_round_repos(ctx, job, a, place):
             for x in FLAKY_NOTED] + [""]
         job["flaky"] = (job.get("flaky") or []) + [dict(x, round=rn) for x in FLAKY_NOTED]
     md += perm_gate_md(perm_outs)
+    seo_skip_note(ctx, job)
     skipped_all = job["skipped_checks"] + job["security_skipped"]
     if skipped_all:
         md += ["## Skipped checks", ""] + ["- " + x for x in skipped_all] + [""]
@@ -5515,6 +5641,8 @@ def gate_round_repos(ctx, job, a, place):
     job["gate"] = "PASS" if passed else "FAIL"
     job["flags"] = flags
     job["ds_flags"] = dsf
+    if a11y_unscanned_note(ui_rep):
+        notes.append(a11y_unscanned_note(ui_rep))
     if dsf:
         notes.append("design system: %d place(s) for the UI reviewer and the approver to look at (checks.md)" % len(dsf))
     if flags and job.get("risk") == "low":
@@ -5529,7 +5657,7 @@ def gate_round_repos(ctx, job, a, place):
                 raise
             notes.append("this job turned out to change the UI, and %s holds the %s lane: its next build waits for that job"
                          % (e.extra.get("held_by"), e.extra.get("lane")))
-    if notes or (len(change) > 1) != ("fit" in (job.get("reviewers") or [])):
+    if notes or (len(change) > 1) != ("fit" in (job.get("reviewers") or [])) or seo_moved(ctx, job):
         route(ctx, job)
     if scanner_files:
         notes.append("scanner settings changed by the job (a human must look): %s" % ", ".join(scanner_files))
@@ -5932,6 +6060,7 @@ def gate_round_one(ctx, job, a, place):
             for x in FLAKY_NOTED] + [""]
         job["flaky"] = (job.get("flaky") or []) + [dict(x, round=rn) for x in FLAKY_NOTED]
     md += perm_gate_md(perm_outs)
+    seo_skip_note(ctx, job)
     skipped_all = job["skipped_checks"] + job["security_skipped"]
     if skipped_all:
         md += ["## Skipped checks", ""] + ["- " + x for x in skipped_all] + [""]
@@ -5981,6 +6110,8 @@ def gate_round_one(ctx, job, a, place):
     job["gate"] = "PASS" if passed else "FAIL"
     job["flags"] = flags
     job["ds_flags"] = dsf
+    if a11y_unscanned_note(ui_rep):
+        notes.append(a11y_unscanned_note(ui_rep))
     if dsf:
         notes.append("design system: %d place(s) for the UI reviewer and the approver to look at (checks.md)" % len(dsf))
     if flags and job.get("risk") == "low":
@@ -5995,7 +6126,7 @@ def gate_round_one(ctx, job, a, place):
                 raise
             notes.append("this job turned out to change the UI, and %s holds the %s lane: its next build waits for that job"
                          % (e.extra.get("held_by"), e.extra.get("lane")))
-    if notes:
+    if notes or seo_moved(ctx, job):
         route(ctx, job)
     if scanner_files:
         notes.append("scanner settings changed by the job (a human must look): %s" % ", ".join(scanner_files))
@@ -9163,7 +9294,7 @@ LESSON_TOPICS = {
     "code": ("builder", "code", "judge", "approver"),
     "test": ("spec", "builder", "code", "judge"),
     "security": ("spec", "builder", "security", "verifier", "approver"),
-    "ui": ("spec", "builder", "ux", "ui", "judge"),
+    "ui": ("spec", "builder", "ux", "ui", "seo", "judge"),
     "data": ("spec", "builder", "code", "security", "verifier", "approver"),
     "spec": ("spec", "planner", "approver"),
     "all": (),
@@ -13448,6 +13579,7 @@ INSTALL_TOOLS = [
     ("docker", "optional", "OWASP ZAP scans of the running app"),
     ("appium", "mobile", "drives a mobile app on virtual phones (Appium with its Android and iOS drivers, WebdriverIO)"),
     ("bundletool", "mobile", "installs an Android App Bundle (.aab) on a virtual phone the way Play installs it"),
+    ("claude-seo", "seo", "the SEO review of a website's changed pages (a Claude Code plugin, used as it is)"),
     ("aws", "baselines", "AWS profiles with SSO or a role, for what the factory keeps on S3 (fx talks to S3 itself otherwise)"),
 ]
 INSTALL_MIN = {"git": (2, 38), "python3": (3, 9), "node": (20,), "osv-scanner": (2,)}
@@ -13501,6 +13633,10 @@ def tool_version(name):
 def admin_commands(name):
     """What the user runs themselves when installing needs an administrator (fx never types a password)."""
     osn, _ = platform_id()
+    if name == "claude-seo":
+        return ["in Claude Code: /plugin marketplace add " + SEO_MARKETPLACE, "/plugin install " + SEO_PLUGIN,
+                "/reload-plugins", "/seo setup   (it needs Python 3.11 to 3.14%s)" % (
+                    "; `brew install python@3.13` adds one next to yours" if osn == "macos" else "")]
     if name == "docker":
         if osn == "macos":
             return ["Install Docker Desktop from https://www.docker.com/products/docker-desktop/ and start it once"]
@@ -13542,6 +13678,8 @@ def install_method(name):
         return None
     if name == "playwright":
         return "npm" if shutil.which("npm") else None
+    if name == "claude-seo":
+        return "claude plugin" if seo_plugin() or claude_cli() else None
     if name == "appium":
         if MOB().is_wsl():  # Appium runs on Windows, next to the emulator
             try:
@@ -13610,7 +13748,14 @@ def machine_status(ctx):
             need = "required" if baselines_needs_aws_cli(ctx, bl_cfg) else "optional"
         if need == "mobile" and not mobile_conf(ctx):
             continue   # only a mobile app's factory needs Appium and bundletool: a web's sees no new row
-        if name == "playwright":
+        if need == "seo":
+            if not seo_any(ctx):
+                continue   # only a factory whose website does SEO sees it
+            need = "recommended"
+        if name == "claude-seo":
+            ok, detail, version = seo_state()
+            path = seo_plugin()
+        elif name == "playwright":
             ok, detail = playwright_ok()
             version, path = (None, os.path.join(tools_dir(), "node_modules")) if ok else (None, None)
         elif name in ("appium", "bundletool"):
@@ -13707,7 +13852,7 @@ def release_assets(host, repo):
         url = ("https://api.github.com/repos/%s/releases/latest" % repo if host == "github" else
                "https://gitlab.com/api/v4/projects/%s/releases/permalink/latest" % urllib.parse.quote(repo, safe=""))
         req = urllib.request.Request(url, headers={"User-Agent": "code-factory", "Accept": "application/json"})
-        with urllib.request.urlopen(req, timeout=60) as r:
+        with urllib.request.urlopen(req, timeout=60, context=https_context()) as r:
             data = json.loads(r.read().decode("utf-8"))
     if "assets" in data and isinstance(data["assets"], list):
         return [(x.get("name", ""), x.get("browser_download_url") or x.get("url") or "") for x in data["assets"]]
@@ -13739,7 +13884,7 @@ def fetch_to(url, dst):
         shutil.copy2(url, dst)
         return
     req = urllib.request.Request(url, headers={"User-Agent": "code-factory"})
-    with urllib.request.urlopen(req, timeout=300) as r, open(dst, "wb") as f:
+    with urllib.request.urlopen(req, timeout=300, context=https_context()) as r, open(dst, "wb") as f:
         shutil.copyfileobj(r, f)
 
 
@@ -13829,7 +13974,7 @@ def install_mobile(name):
         dst = os.path.join(tools_dir(), "bundletool-%s.jar" % M.BUNDLETOOL_VERSION)
         url = M.BUNDLETOOL_URL % (M.BUNDLETOOL_VERSION, M.BUNDLETOOL_VERSION)
         req = urllib.request.Request(url, headers={"User-Agent": "code-factory"})
-        with urllib.request.urlopen(req, timeout=300) as r:
+        with urllib.request.urlopen(req, timeout=300, context=https_context()) as r:
             data = r.read()
         if not data.startswith(b"PK"):
             return False, "the download of bundletool is not a jar"
@@ -13868,6 +14013,8 @@ def install_one(name):
     """Install one tool without administrator rights. Returns (installed?, what happened)."""
     if name in ("appium", "bundletool"):
         return install_mobile(name)
+    if name == "claude-seo":
+        return install_seo()
     method = install_method(name)
     if name == "playwright":
         if not method:
@@ -16634,7 +16781,7 @@ def ports_done():
 # board: what the agents are doing, for how long, and when each job should be done
 
 RUN_DEFAULT_SEC = {"intake": 40, "spec": 240, "planner": 60, "builder": 900, "integrator": 320, "security": 300,
-                   "code": 60, "ux": 60, "ui": 60, "verifier": 180, "approver": 60, "judge": 120,
+                   "code": 60, "ux": 60, "ui": 60, "seo": 120, "verifier": 180, "approver": 60, "judge": 120,
                    "setup": 90, "gate": 120, "checks": 300, "push": 60, "candidates": 180, "checklist": 60, "requirement": 120,
                    "scan": 120, "fit-checker": 300, "sandbox": 180, "runner": 600}
 PHASES = ["intake", "spec", "planner", "build", "gate", "review", "approver", "push"]
@@ -16697,24 +16844,24 @@ def run_result_files(ctx, job, agent, wp=None, cand=None):
 def record_run(ctx, job, agent, model, wp=None, cand=None, name=None, result=None):
     """fx ctx is called right before an agent is spawned: that is when its run starts."""
     runs = job.setdefault("runs", [])
-    key = [agent, wp, cand, job["round"]]
+    close_runs(job)  # one that wrote its result is done, not given up
     t = time.time()
     for r in runs:
-        if r.get("ended") or [r.get("agent"), r.get("wp"), r.get("cand"), r.get("round")] != key:
+        if r.get("ended") or [r.get("agent"), r.get("wp"), r.get("cand")] != [agent, wp, cand]:
             continue
-        if t - (iso_ts(r.get("started")) or t) < 600:
+        if r.get("round") == job["round"] and t - (iso_ts(r.get("started")) or t) < 600:
             r.update(started=now(), model=model)  # the same spawn, prepared again
             ctx.save(job)
             return
-        r.update(ended=now(), status="no result")  # an earlier try that wrote nothing
+        r.update(ended=now(), status="no result")  # an earlier try, of this round or one before, that wrote nothing
     runs.append({"agent": agent, "name": name or agent, "wp": wp, "cand": cand, "round": job["round"],
                  "model": model, "started": now(), "ended": None, "status": "running",
                  "result": result or run_result_files(ctx, job, agent, wp, cand)})
     ctx.save(job)
 
 
-def close_runs(job):
-    """A run ends when its result file is written after it started."""
+def close_runs(job, rest=False):
+    """A run ends when its result file is written after it started. rest: the job is over, so one without ends too."""
     for r in job.get("runs") or []:
         if r.get("ended"):
             continue
@@ -16723,6 +16870,8 @@ def close_runs(job):
                 and os.path.getmtime(f) >= st - 1]
         if done:
             r.update(ended=iso_of(max(done)), status="done")
+        elif rest:
+            r.update(ended=now(), status="no result")
 
 
 def mark_step(ctx, ref, name, start, result=None, only_one=False, lease=None):
@@ -17007,6 +17156,8 @@ def job_view(factory, project, job, med, rates, queued=None):
     typ = lambda n: med.get(n) or RUN_DEFAULT_SEC.get(n, 120)
     st = job.get("stage")
     active = st not in ("handed-off", "rejected")
+    if not active:
+        close_runs(job, rest=True)  # a job that ended before 3.26 may have kept runs open
     runs, steps = job.get("runs") or [], job.get("steps") or []
     running = board_running(runs, steps, typ)
     q = (queued or {}).get((factory, job["id"]))
@@ -18652,19 +18803,62 @@ def design_site_links(ctx, text):
     return found, sorted(set(other))
 
 
+CURL_HOSTS = set()  # the hosts whose certificate this Python could not verify and the system's curl could
+
+
 def design_site_get(url, limit):
-    """GET without credentials, never following a redirect: (bytes or None, the problem in words or None)."""
+    """GET without credentials, never following a redirect: (bytes or None, the problem in words or None). A certificate
+    Python cannot verify is asked of the system's curl, which has its own store (a company's root certificate in the
+    macOS keychain): verified there, or not fetched."""
+    host = urllib.parse.urlsplit(url).netloc
+    if host in CURL_HOSTS:
+        return curl_get(url, limit)
     req = urllib.request.Request(url, headers={"User-Agent": "code-factory"})
     try:
-        with urllib.request.build_opener(_NoRedirect).open(req, timeout=60) as r:
+        with urllib.request.build_opener(_NoRedirect, urllib.request.HTTPSHandler(context=https_context())).open(
+                req, timeout=60) as r:
             data = r.read(limit + 1)
     except urllib.error.HTTPError as e:
         return None, "HTTP %s" % e.code
     except (urllib.error.URLError, OSError, ValueError) as e:
-        return None, "not reached (%s)" % (getattr(e, "reason", None) or e)
+        reason = getattr(e, "reason", None) or e
+        if not isinstance(reason, ssl.SSLCertVerificationError):
+            return None, "not reached (%s)" % reason
+        data, why = curl_get(url, limit)
+        if data is None:
+            return None, "not reached (%s; with the system's curl: %s)" % (reason, why)
+        CURL_HOSTS.add(host)
+        return data, None
     if len(data) > limit:
         return None, "larger than %d MB" % (limit // (1024 * 1024))
     return data, None
+
+
+def curl_get(url, limit):
+    """design_site_get through the system's curl: no curlrc, no credentials, https only, no redirect followed, the
+    certificate always verified."""
+    if not shutil.which("curl"):
+        return None, "curl is not installed"
+    with tempfile.TemporaryDirectory(prefix="fx-curl-") as tmp:
+        dst = os.path.join(tmp, "body")
+        try:
+            p = subprocess.run(["curl", "-q", "--silent", "--show-error", "--proto", "=https", "--max-time", "60",
+                                "--max-filesize", str(limit), "--user-agent", "code-factory", "--output", dst,
+                                "--write-out", "%{http_code}", "--url", url], stdin=subprocess.DEVNULL,
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, errors="replace", timeout=90,
+                               check=False)
+        except (OSError, subprocess.SubprocessError) as e:
+            return None, "curl did not run (%s)" % str(e).splitlines()[0][:200]
+        if p.returncode == 63 or (os.path.exists(dst) and os.path.getsize(dst) > limit):
+            return None, "larger than %d MB" % (limit // (1024 * 1024))
+        if p.returncode != 0:
+            return None, ((p.stderr or "").strip().splitlines() or ["curl exit %d" % p.returncode])[0][:200]
+        if p.stdout.strip() != "200":
+            return None, "HTTP %s" % p.stdout.strip()
+        if not os.path.exists(dst):  # an empty file: older curls write none
+            return b"", None
+        with open(dst, "rb") as f:
+            return f.read(), None
 
 
 def design_site_fetch(ctx, job, top, text):
@@ -18717,6 +18911,8 @@ def design_site_fetch(ctx, job, top, text):
                 fh.write(data)
         problems += ["%s %s: %s" % (name, url, p_) for p_ in mine]
         got[key] = {"url": url, "version": version, "dir": name, "files": len(files), "problems": mine}
+        if urllib.parse.urlsplit(site).netloc in CURL_HOSTS:
+            got[key]["via"] = "curl"
     return got, problems, other
 
 
@@ -18758,8 +18954,9 @@ def job_design_unpack(ctx, job):
     if unfetched:
         job["design"]["unfetched"] = unfetched
     if json.dumps(job["design"], sort_keys=True) != before:
-        ctx.save(job, "design package: %s" % (", ".join(files + ["%s (site)" % v["dir"] for v in sites.values()]) or
-                                              "none could be unpacked"))
+        ctx.save(job, "design package: %s" % (", ".join(files + [
+            "%s (site%s)" % (v["dir"], "; with the system's curl, as Python could not verify the site's certificate"
+                             if v.get("via") == "curl" else "") for v in sites.values()]) or "none could be unpacked"))
     return job
 
 
@@ -19159,6 +19356,8 @@ def mobile_merge(merged, r, dev, dinfo):
         merged["console"].append(dict(c, url="%s %s" % (tag, c.get("url") or "")))
     for v in r.get("a11y") or []:
         merged["a11y"].append(dict(v, page="[%s] %s" % (tag, v.get("page"))))
+    for s_ in a11y_unscanned(r):
+        merged.setdefault("a11y_skipped", []).append(dict(s_, page="[%s] %s" % (tag, s_["page"])))
     for d in r.get("design") or []:
         merged["design"].append(dict(d, device=tag, name="%s · %s" % (d.get("name") or d.get("code"), tag)))
     for d in r.get("design_style") or []:
@@ -19573,6 +19772,25 @@ def a11y_accepted(entries, v):
     return None
 
 
+def a11y_unscanned(rep_):
+    """The screens whose accessibility scan did not run: [{page, why}] (a report of before 3.26 has one sentence)."""
+    got = rep_.get("a11y_skipped") or []
+    if isinstance(got, str):
+        return [{"page": "a screen", "why": got}]
+    return [{"page": str(s_.get("page") or "a screen"), "why": str(s_.get("why") or "no reason given")}
+            for s_ in got if isinstance(s_, dict)]
+
+
+def a11y_unscanned_note(rep_):
+    """One line for the gate's notes, or None. Not a failure: a scan that breaks is the tool's, never the code's."""
+    got = a11y_unscanned(rep_ or {})
+    if not got:
+        return None
+    names = list(dict.fromkeys(s_["page"] for s_ in got))
+    return "accessibility was not scanned on %d screen(s), so the UI check says nothing about it there (ui.md): %s%s" % (
+        len(names), ", ".join(names[:8]), ", ..." if len(names) > 8 else "")
+
+
 def ui_judge(ctx, rep_, job=None):
     block_a11y = set(ctx.c("ui_checks.a11y_block", ["critical", "serious"]) or [])
     try:  # what a human accepted (security.accepted_rules, and overrides/<job>.json for this job)
@@ -19662,6 +19880,10 @@ def ui_markdown(rep_, repo=None):
     body = []
     if rep_["blocking"]:
         body += ["## Blocking", ""] + ["- " + b for b in rep_["blocking"]] + [""]
+    unscanned = a11y_unscanned(rep_)
+    if unscanned:
+        body += ["## Accessibility not scanned", "", "The result above says nothing about accessibility on these screens: "
+                 "look at them yourself.", ""] + ["- %s: %s" % (s_["page"], s_["why"][:300]) for s_ in unscanned] + [""]
     if rep_.get("notes"):
         body += ["## Notes", ""] + ["- " + n for n in rep_["notes"][:40]] + [""]
     body += ["## Steps", ""] + ["- %s %s" % ("PASS" if st["ok"] else "FAIL", st["name"]) for st in rep_.get("steps", [])]
@@ -23555,6 +23777,10 @@ def doctor_checks(ctx, issue=None, session=True, live=False):
                                              if isinstance(bj.get("restored"), dict) else ""))
         if os.path.exists(os.path.join(ctx.factory, "baseline.json")) else "never run: fx selftest")
     for n, rctx, of in per_repo:
+        if rctx.c("ui_paths") and not mobile_conf(rctx):
+            said = rctx.c("seo.web")
+            add("SEO%s (advice)" % of, True, seo_doctor_words() if said == "yes" else "no SEO wanted: not checked"
+                if said == "no" else "not asked yet whether this website wants SEO: run /auto-factory:code init")
         add("app control%s (optional)" % of, True, rctx.c("app.up") or "app.up not set: agents start the app themselves")
         add("e2e in the gate%s (optional)" % of, True, rctx.c("e2e") or "not set")
         m_, why_ = e2e_map(rctx)
@@ -24014,6 +24240,41 @@ def flock_wait(f, kind, timeout):
 
 # --- the store
 
+# Where systems keep their root certificates, for a Python that finds none (python.org's on macOS, before its "Install
+# Certificates" was run).
+CA_BUNDLES = ("/etc/ssl/cert.pem", "/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/certs/ca-bundle.crt",
+              "/etc/ssl/ca-bundle.pem", "/opt/homebrew/etc/ca-certificates/cert.pem",
+              "/usr/local/etc/ca-certificates/cert.pem")
+_HTTPS = []
+
+
+def https_context():
+    """How fx verifies a site's certificate: Python's own store (which SSL_CERT_FILE and SSL_CERT_DIR replace); when that
+    holds none, the system's root certificates, else certifi's. Verification is never turned off."""
+    if not _HTTPS:
+        c = ssl.create_default_context()
+        paths = ssl.get_default_verify_paths()  # cafile and capath: None when they are not there
+        if not c.get_ca_certs() and not paths.capath and not os.environ.get("SSL_CERT_FILE") and \
+                not os.environ.get("SSL_CERT_DIR"):
+            for path in CA_BUNDLES + (certifi_bundle(),):
+                try:
+                    if path and os.path.isfile(path):
+                        c.load_verify_locations(cafile=path)
+                        break
+                except (OSError, ssl.SSLError):
+                    continue
+        _HTTPS.append(c)
+    return _HTTPS[0]
+
+
+def certifi_bundle():
+    try:
+        import certifi  # noqa: E402 -- only when it happens to be installed
+        return certifi.where()
+    except Exception:  # noqa: BLE001
+        return None
+
+
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, *args, **kw):
         return None  # a signed request never follows a redirect to another host
@@ -24041,7 +24302,7 @@ class S3Store:
         self.store = cfg["store"]
         self.folder = cfg["folder"]
         self.creds = creds
-        self.opener = urllib.request.build_opener(_NoRedirect)
+        self.opener = urllib.request.build_opener(_NoRedirect, urllib.request.HTTPSHandler(context=https_context()))
 
     def named_key(self, name):
         """The full key of a name in this part's folder."""
@@ -31951,7 +32212,7 @@ def code_roots(ctx, code):
     return {(ctx.repo_names()[0] if len(ctx.repos) == 1 else ""): code}
 
 
-CTX_APP_AGENTS = ("builder", "ux", "ui", "code", "security", "verifier", "approver")
+CTX_APP_AGENTS = ("builder", "ux", "ui", "seo", "code", "security", "verifier", "approver")
 
 
 def app_keep_words(agent, job):
@@ -35106,7 +35367,7 @@ def build_parser():
     s = sub.add_parser("ctx", help="prompt prefix + model for an agent")
     s.add_argument("job")
     s.add_argument("--agent", required=True,
-                   choices=["intake", "spec", "planner", "builder", "security", "code", "ux", "ui", "fit", "approver",
+                   choices=["intake", "spec", "planner", "builder", "security", "code", "ux", "ui", "fit", "seo", "approver",
                             "judge", "verifier"])
     s.add_argument("--candidate", type=int, help="best-of-N: the candidate number for a builder")
     s.add_argument("--wp", help="split build: the package id for a builder")

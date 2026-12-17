@@ -1246,7 +1246,7 @@ class LaneTest(BoxCase):
         self.assertIn("shared by every job", res["error"])
         code, res = self.box.fx(self.f, "ctx", b, "--agent", "builder")  # and no builder is started for it either
         self.assertEqual((code, res.get("next")), (75, "wait-lane"), res)
-        self.assertEqual(self.box.fx(self.f, "ctx", b, "--agent", "code")[0], 0)  # a prompt that builds nothing is fine
+        self.assertEqual(self.box.fx(self.f, "ctx", b, "--agent", "approver")[0], 0)  # a prompt that builds nothing is fine
         self.assertEqual(self.box.fx(self.f, "setup", c)[0], 0)
         self.assertEqual(self.box.fx(self.f, "ctx", c, "--agent", "builder")[0], 0)
         code, res = self.box.fx(self.f, "lane", "status")

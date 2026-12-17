@@ -550,7 +550,8 @@ repositories:
    **fit checker** reviews too: it reads every branch side by side against the shared
    contract and follows each connection in the code (calls, fields, roles, errors, deploy
    order), and checks that no part of the issue fell between them. It writes
-   `round-N/review-fit.md`, which counts like any other review.
+   `round-N/review-fit.md`, which counts like any other review. When the job changes a screen of a website with
+   SEO (`seo.web: "yes"`), the **SEO reviewer** runs the claude-seo plugin on its public pages (`review-seo.md`).
 6. **One pull request per changed repository.** `fx pr` takes one target branch for all
    (`--target develop`) or one per repository (`--target backend=main --target
    web=develop`). First, in every repository: a work-in-progress commit when the job is
@@ -1310,6 +1311,26 @@ stay `opus` there. To have them on Sonnet too, set both to `"sonnet"`, commit an
 - The VM's memory: one box per job at once (and per candidate or package). Its 6 GB held three small web
   jobs at once with room to spare (above); since 3.13 you choose it, from what fx measured (below).
 
+### Upgrading to 3.26.0: SEO, and fixes to the UI check, the design site and the board
+
+- **SEO.** Init asks whether each website does SEO (`seo.web`), and which pages search engines should show
+  (`seo.pages`). With a yes, a job that changes a screen gets one more reviewer, which runs the
+  [claude-seo](https://github.com/AgriciDaniel/claude-seo) plugin's own skill on the public pages the job changed. The
+  plugin is used as it is; init (or `/auto-factory:code install`) installs it and sets it up on your yes, and you only
+  type `/reload-plugins` or open a new session. It needs Python 3.11 to 3.14. On a machine without it the
+  gate says the SEO review was skipped. A Critical or High finding the job caused sends it back to the builder. On the
+  job's app the skill reads the page's HTML (raw, and as drawn by the factory's browser); speed, Search Console and
+  the published site are for `/seo audit <address>`, whenever you want. Run `/auto-factory:code init` once: until then
+  nothing changes.
+- **A phone's screen whose accessibility scan broke is named** (#80). A large box overflowed the scan ("Maximum call
+  stack size exceeded") and the UI check still said PASS without a word. The overflow is gone, and `ui.md` lists every screen
+  not scanned, with why; the gate's notes say how many. It does not fail the gate: a scan that breaks is not the code's fault.
+- **A design site is fetched on a Python without certificates** (#79): fx reads the system's own root certificates when
+  Python has none, for Jira, release downloads and S3 too. A design site whose certificate Python still cannot verify is
+  fetched with the system's `curl`, which the job's history says. Verification is never turned off.
+- **The board shows only reviewers at work** (#81). `fx ctx` refuses a reviewer until a gate has passed (`next: gate`), a new run
+  closes the same agent's one left open by an earlier round, and a job that ended has none open.
+
 ### Upgrading to 3.25.0: notes on the skill that do not repeat, and fixes to 3.24.0
 
 - **A note on the skill is compared with this repository before it goes.** Of the first 77 issues, about one in four
@@ -2006,7 +2027,7 @@ plugins/auto-factory/skills/review/   SKILL.md (/auto-factory:review): follows t
                                       and code/review.md
 plugins/auto-factory/skills/code/shared/  what the UI checks measure with: the screen comparer, the app
                                       runtime, the reading of a design package
-plugins/auto-factory/agents/          factory-*: intake, spec-writer, builder, 4 reviewers,
+plugins/auto-factory/agents/          factory-*: intake, spec-writer, builder, 5 reviewers,
                                       security verifier, approver, judge, librarian,
                                       knowledge reviewer, logic writer, planner,
                                       fit checker, review checklist,

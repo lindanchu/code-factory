@@ -239,7 +239,9 @@ function inkOf(img, b, scale) {
   const strong = hits.filter(h => h[2] >= max * 0.85);
   const color = [0, 1, 2].map(i => Math.round(strong.reduce((s, h) => s + h[3][i], 0) / strong.length)).concat([1]);
   const core = hits.filter(h => h[2] >= max * 0.5);
-  const lx = Math.min(...core.map(h => h[0])), rx = Math.max(...core.map(h => h[0])), ty = Math.min(...core.map(h => h[1])), by = Math.max(...core.map(h => h[1]));
+  // one entry per pixel: a large box has more of them than a call can take as arguments, so never Math.min(...core)
+  let lx = Infinity, rx = -Infinity, ty = Infinity, by = -Infinity;
+  for (const [x, y] of core) { if (x < lx) lx = x; if (x > rx) rx = x; if (y < ty) ty = y; if (y > by) by = y; }
   return { color, box: { x: lx / scale, y: ty / scale, w: (rx - lx + 1) / scale, h: (by - ty + 1) / scale } };
 }
 

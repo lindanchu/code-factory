@@ -92,6 +92,8 @@ class PromptCase(ProjectCase):
         return job
 
     def prompt(self, job, agent, *more):
+        if agent in fx.REVIEW_ROLES:  # a reviewer's prompt is written only in an open review round
+            self.ok("stage", job, "review", "--force")
         return prompt_text(self.ok("ctx", job, "--agent", agent, *more))
 
     def k(self, rel):
@@ -236,6 +238,7 @@ class SpecAndFitPromptTest(PromptCase):
     def test_the_fit_checker_gets_the_issue_spec_clones_and_its_format(self):
         job = self.job_for()
         raw = self.raw(job)
+        self.ok("stage", job, "review", "--force")
         res = self.ok("ctx", job, "--agent", "fit")
         p = prompt_text(res)
         self.assertIn("Jira issue" if raw.get("jira_base") else "Task: %s (issue.md in the job folder" % job, p)

@@ -1334,6 +1334,7 @@ class PackageChecksTest(SplitCase):
         code, res = self.box.fx(f, "checks", job)
         self.assertEqual((code, res["checks"], res["kept_for_the_gate"]), (0, "PASS", True), res)
         self.assertEqual(slurp(os.path.join(self.box.out, "checks.ran")).split(), ["ran"])
+        self.box.fx(f, "stage", job, "review", "--force")
         code, res = self.box.fx(f, "ctx", job, "--agent", "code")  # a reviewer is told the same command
         self.assertIn("It answers at once when the script already passed on this commit", prompt_text(res))
 

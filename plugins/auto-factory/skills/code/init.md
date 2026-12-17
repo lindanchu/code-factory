@@ -630,6 +630,26 @@ it does, ask for the site's base URL (https) and put it in `design.sites` (one e
 linked feature's files into the job's `design/`, as it unpacks an attached package; links to any other host are only
 named to the agents. When it does not, leave `design.sites` empty.
 
+**Does the website do SEO?** For each repository with a website (a UI in a browser; not a mobile app, nor a desktop app
+that ships no website), always ask, in plain words, with AskUserQuestion, saying what the scan saw (a sitemap,
+`robots.txt`, server-rendered pages): "Web này có làm SEO không (có cần người dùng tìm thấy qua Google không)?". Save
+`seo.web` as `yes` or `no` (in the repository's entry in `repos` when the project has several; a `no` too, so it is
+not asked again). With `yes`:
+- ask which pages search engines should show and save it in words in `seo.pages` (for example "the home page, products
+  and blog; not /admin, not /account");
+- SEO is checked by a plugin of its own, **claude-seo** (github.com/AgriciDaniel/claude-seo, MIT), used as it is and
+  installed by fx, so the user types nothing but the last line. Say in plain words what it brings (about 30 skills and
+  20 agents in every session, a hook that runs before file tools and keeps its own key files from being read, and a
+  Python environment and browser of its own; it has no telemetry) and ask with AskUserQuestion whether to install it
+  now. On a yes: `python3 ${CLAUDE_SKILL_DIR}/fx install run --names claude-seo` (long timeout: it downloads a browser),
+  then ask them to type `/reload-plugins` or open a new session. When it fails, show `result` and the `manual` lines
+  (it needs Python 3.11 to 3.14). On a no, keep `seo.web` as it is: the gate then says the SEO review was skipped.
+  Never copy its rules into the factory;
+- from then on a job that changes a screen of this website has one more reviewer, `seo`, which runs the plugin's
+  `claude-seo:seo-page` on the public pages the job changed. Each teammate's machine needs the plugin once (`/auto-factory:code install` offers it); without it the
+  gate says the SEO review was skipped. The published site is not part of a job: `/seo audit <its address>` checks it
+  whole, whenever the user wants.
+
 **Is there a mobile app?** Always ask, in plain words, with AskUserQuestion, even when the scan answers it (say
 what the scan saw): "Dự án có app mobile (iOS, Android) không?": this repository is the app (`this`); the app is
 another repository of the project (`elsewhere`: ask which one; one not in `repos` yet is added with
