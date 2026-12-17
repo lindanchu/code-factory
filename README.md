@@ -1311,6 +1311,12 @@ stay `opus` there. To have them on Sonnet too, set both to `"sonnet"`, commit an
 - The VM's memory: one box per job at once (and per candidate or package). Its 6 GB held three small web
   jobs at once with room to spare (above); since 3.13 you choose it, from what fx measured (below).
 
+### Upgrading to 3.26.1: the SEO reviewer's script for a page drawn by JavaScript
+
+- The SEO reviewer's instructions now show the script that saves a page's HTML after its JavaScript ran. Without
+  `ui.run` the script did nothing and the command still exited 0. Found by running the reviewer with claude-seo 3.0.0 on
+  a sample site.
+
 ### Upgrading to 3.26.0: SEO, and fixes to the UI check, the design site and the board
 
 - **SEO.** Init asks whether each website does SEO (`seo.web`), and which pages search engines should show

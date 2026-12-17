@@ -34,9 +34,11 @@ with `next: wait` means run the same command again. Never stop or restart the jo
      gets before any JavaScript;
    - its own browser always refuses a local address. When the page is drawn by JavaScript, take the rendered HTML with
      the factory's: a script run with the `ui` command of your prompt (`--script <job folder>/round-<N>/seo/html.js
-     --out <job folder>/round-<N>/seo`, no `--seed`) that opens each page and writes `await t.page.content()` to a file
-     in `process.env.FACTORY_UI_SHOTS`; then the skill's check on the saved file (`page_checks.py --file <file>
-     --base-url <url>`);
+     --out <job folder>/round-<N>/seo`, no `--seed`) that opens each page and writes its HTML to
+     `<job folder>/round-<N>/seo/shots/`. It must call `ui.run`, or nothing runs and the command still exits 0:
+     `const ui = require(process.env.FACTORY_UI); ui.run(async (t) => { await t.goto('/page');
+     require('fs').writeFileSync(process.env.FACTORY_UI_SHOTS + '/page.html', await t.page.content()); });`. Then the
+     skill's check on the saved file (`page_checks.py --file <file> --base-url <url>`);
    - leave out what needs the published site or an account (PageSpeed, Search Console, backlinks, anything paid) and
      never send the app's address or content to a service. Do not start the skill's full audit.
 4. **What is this job's.** For each finding, see in the diff whether the change caused it or should have handled it (a
