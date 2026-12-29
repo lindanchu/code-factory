@@ -371,7 +371,7 @@ class AfterTheRunTest(SandboxCase):
         self.reviews(requirement="VERDICT: PASS\n\n## Findings\n" + TRACE + "- Disputed: the call was wrong\n")
         self.review("result", rid)
         code, d = self.review("draft", rid, "--clean")
-        self.assertIn("R1: fail", d["comment"])
+        self.assertIn("Failed: R1", d["comment"])
 
     def test_implemented_needs_more_than_reading_when_it_was_not_run(self):
         rid, _ = self.up()

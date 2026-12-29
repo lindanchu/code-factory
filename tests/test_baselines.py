@@ -1350,7 +1350,8 @@ class JobChangesImagesTest(BaselinesCase):
         self.assertEqual(code, 0, res)
         self.assertIn(self.f.branch, sh(["git", "ls-remote", "--heads", self.f.origin], self.tmp))
         self.assertTrue(any("not on its remote" in n for n in res["notes"]), res["notes"])
-        body = slurp(os.path.join(self.f.jd, "pr-body.md"))
+        self.assertIn("Baselines changed: ", slurp(os.path.join(self.f.jd, "pr-body.md")))
+        body = slurp(os.path.join(self.f.jd, "pr-full.md"))
         self.assertIn("## Baselines changed", body)
         self.assertIn("1 changed, 1 added, 1 removed", body)
         self.assertIn("`home.png` | changed", body)
@@ -1620,7 +1621,7 @@ class ProjectRepoTest(ProjectRepoCase):
         self.assertEqual(code, 0, res)
         pushed = sh(["git", "show", "%s:%s" % (self.f.branch, MANIFEST)], self.f.origin)
         self.assertIn(sha(C), pushed)
-        self.assertIn("## Baselines changed", slurp(os.path.join(self.f.jd, "pr-body.md")))
+        self.assertIn("## Baselines changed", slurp(os.path.join(self.f.jd, "pr-full.md")))
 
     def test_committing_the_list_before_uploading_is_caught(self):
         self.bl("sync")

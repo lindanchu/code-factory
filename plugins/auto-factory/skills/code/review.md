@@ -6,6 +6,9 @@ Part of the factory orchestrator's rules, kept apart from `SKILL.md` (in this sa
 The user types `/auto-factory:review …`; that command has you follow this file with the arguments `review …`, and
 `/auto-factory:code review …` does the same.
 
+When this session already drives a job, first follow **A new session** in `SKILL.md`: the user chooses whether the
+review runs in a session of its own.
+
 Review a colleague's merge request against its Jira ticket. This is not a job: it
 has its own folder under `jobs/_reviews/` and never goes through the gate. Write
 `fx review` for `python3 ${CLAUDE_SKILL_DIR}/fx review`. These rules are never bent:
@@ -190,9 +193,11 @@ board that agent has finished.
 11. **Confirm:** every comment and ticket with findings has two parts, in this order:
    1. **Summary, for people** (the reviewer, PM, QA, anyone who does not read code): what is wrong, how
       the user of the app meets it, what has to be done, who does it, and what was not checked. Written
-      like the easy version above, as short as it can be while saying all of that.
+      like the easy version above, as short as it can be while saying all of that: for a comment at most 8 short
+      lines (about 1,000 characters), one line for each thing to do.
    2. **Technical part, for AI agents and developers:** the findings, decisions, repro steps, call numbers
-      and acceptance criteria that fx writes. Developers and QA still work from this part, so never label
+      and acceptance criteria that fx writes. On a comment fx keeps it short (`jira.comments`): each finding with
+      what settles it, and how to reproduce it when no follow-up ticket has it; the tickets hold everything. Developers and QA still work from this part, so never label
       it as for AI only.
 
    You write the summary and fx puts it first, under its own heading, so it is part of what is approved,

@@ -315,8 +315,8 @@ answers did not settle:
    must never touch, how risky changes are handled.
 9. Jira: the site (or a link to one issue), and which statuses mean "work
    started" and "in review" (read the transitions of one of its issues with your
-   Jira tool and offer them as options). Set `jira.base_url` and
-   `jira.transitions`.
+   Jira tool and offer them as options). Set `jira.base_url`,
+   `jira.transitions` and `jira.projects` (the key of this project's Jira project, like `["ABC"]`).
 10. Draft lessons from history: which to keep (`multiSelect`).
 Stop asking when the answers stop changing anything.
 

@@ -4756,18 +4756,15 @@ def cmd_result(ctx, a):
         if conflicts and job.get("logic_conflicts_posted") != conflicts[:200]:
             res["logic_conflicts"] = jira_comment(ctx, job, (
                 "**Software factory: this issue differs from the documented logic** (factory repository, "
-                "`logic/`). The team is asked before any code is written.\n\n%s" % conflicts))
+                "`logic/`). The team is asked before any code is written.\n\n%s" % (
+                    logic_conflicts_short(ctx, job, conflicts) if jira_short(ctx) else conflicts)))
             job["logic_conflicts_posted"] = conflicts[:200]
         if verdict == "READY":
             job["build_reason"] = "first"
             ctx.move(job, "build", "spec READY")
             spec = read(path)
             r1 = jira_move(ctx, job, "start")
-            body = "**Software factory started %s** (branch `%s`).\n\n## Goal\n\n%s\n\n" \
-                   "## Acceptance criteria\n\n%s" % (job["issue_key"], job["branch"],
-                                                     section(spec, "Goal") or "-",
-                                                     section(spec, "Acceptance criteria") or "-")
-            res["jira"] = {"transition": r1, "comment": jira_comment(ctx, job, body)}
+            res["jira"] = {"transition": r1, "comment": jira_comment(ctx, job, started_comment(ctx, job, spec))}
             job["jira_started"] = "error" not in r1
             res["next"] = "build"
         else:
@@ -6390,7 +6387,8 @@ def cmd_answers(ctx, a):
     if not a.from_jira and not a.no_jira:
         pairs = parse_answers(answers)
         if pairs:
-            listing = "\n".join("- %s → **%s**" % (q, ans) for q, ans in pairs)
+            cut = brief if jira_short(ctx) else (lambda s, width: s)
+            listing = "\n".join("- %s → **%s**" % (cut(q, 200), cut(ans, 300)) for q, ans in pairs)
         else:
             listing = answers.strip()
         body = "**Software factory: clarifications for %s**\n\n%s" % (job["issue_key"], listing)
@@ -6467,6 +6465,36 @@ def queue(job, action, **kw):
     item.update(kw)
     job.setdefault("jira_todo", []).append(item)
     return {"queued": item["id"]}
+
+
+def jira_short(ctx):
+    """jira.comments: "short" (the default) writes the point and leaves the detail in the job folder; "full" writes all."""
+    how = ctx.c("jira.comments", None) or "short"
+    if how not in ("short", "full"):
+        raise FxError("jira.comments in factory.json is %r: use \"short\" or \"full\"" % (how,), code=3)
+    return how == "short"
+
+
+def started_comment(ctx, job, spec):
+    head = "**Software factory started %s** (branch `%s`)." % (job["issue_key"], job["branch"])
+    goal, criteria = section(spec, "Goal"), section(spec, "Acceptance criteria")
+    if not jira_short(ctx):
+        return "%s\n\n## Goal\n\n%s\n\n## Acceptance criteria\n\n%s" % (head, goal or "-", criteria or "-")
+    n = len(re.findall(r"(?m)^\d+[.)]\s", criteria))
+    return "%s\n\n%s%s" % (head, brief(goal, 400) or "-", "\n\n%d acceptance criteria: `jobs/%s/spec.md` in the factory's "
+                           "folder." % (n, job["id"]) if n else "")
+
+
+def logic_conflicts_short(ctx, job, text):
+    """The conflicts of an issue with logic/, a line each: from the table intake or the spec writer made, or its list."""
+    rows = [[c.strip() for c in l.strip().strip("|").split("|")] for l in text.splitlines() if l.strip().startswith("|")]
+    rows = [r for r in rows if not all(re.fullmatch(r":?-+:?", c) for c in r)][1:]
+    if rows:
+        lines = ["- " + " · ".join(brief(c, 110) for c in r if c) for r in rows[:8]]
+        lines += ["- …and %d more" % (len(rows) - 8)] if len(rows) > 8 else []
+    else:
+        lines = brief_items(re.sub(r"(?m)^#.*$", "", text), 8, 240)
+    return "\n".join(lines + ["", "In full: `jobs/%s/logic-conflicts.md` in the factory's folder." % job["id"]])
 
 
 def jira_comment(ctx, job, markdown, force=False):
@@ -8445,6 +8473,11 @@ def pr_push(ctx, a):
                 bad = pr_write_links(repo_ctx(ctx, n), job, n, bodies[n], body_file(n))
                 if bad:
                     notes.append(bad)
+    if not pr_is_full(ctx):  # the whole text stays here, for whoever wants the criteria and the notes
+        for n in work:
+            text, hit_f = scrub_text(ctx, pr_body(ctx, job, n, {m: None for m in work}))
+            hits += hit_f
+            write_atomic(os.path.join(jd, pr_full_name(n if several else None)), text)
     body_path = os.path.join(jd, "pr-body.md")
     if several:
         md = []
@@ -8501,7 +8534,24 @@ def pr_push(ctx, a):
                          "pushed": pushed.get(n, False), "pr_url": job["repos"][n].get("pr_url"),
                          "pr_hint": job["repos"][n].get("pr_hint"), "provider": remote_provider(ctx, job, n)[0],
                          "pr_body": body_file(n) if n in work else None} for n in names]
+    offer = review_offer(ctx, job, work, draft) if all_pushed else None
+    if offer:
+        res["review_offer"] = offer
     finish(ctx, res, job, push=True)
+
+
+def review_offer(ctx, job, work, draft):
+    """Whether to ask the person, now that the job is handed off, to review it in a session of its own. None where
+    /auto-factory:review cannot: no Jira ticket, not on GitLab, or a draft a human must look at first. open_first: the
+    repositories whose merge request the person still has to open (pr.create off), as the review reads it."""
+    if draft or not job.get("jira_base"):
+        return None
+    there = [n for n in work if remote_provider(ctx, job, n)[0] == "gitlab"]
+    if not there:
+        return None
+    return {"ask": True, "ticket": job["issue_key"],
+            "open_first": [n for n in there if not job["repos"][n].get("pr_url")],
+            "command": session_command([job["issue_key"]], review=True)}
 
 
 def unpushed_base(job):
@@ -8583,7 +8633,7 @@ def cmd_rework(ctx, a):
         k += 1
     # The previous attempt's results must not be mistaken for the new ones.
     arch = os.path.join(jd, "archive", "before-rework-%d" % k)
-    for name in ("build.md", "decision.md", "pr-body.md"):
+    for name in ("build.md", "decision.md", "pr-body.md", "pr-full.md"):
         if os.path.exists(os.path.join(jd, name)):
             os.makedirs(arch, exist_ok=True)
             os.replace(os.path.join(jd, name), os.path.join(arch, name))
@@ -10038,9 +10088,19 @@ def learn_claim(ctx, release=False):
     return None
 
 
+def learn_apply(ctx):
+    """learning.apply: "auto" (the default): the session applies what learning proposes by itself and says what it did;
+    "ask": the person chooses first."""
+    how = ctx.c("learning.apply", None) or "auto"
+    if how not in ("auto", "ask"):
+        raise FxError("learning.apply in factory.json is %r: use \"auto\" (apply by itself) or \"ask\"" % (how,), code=3)
+    return how
+
+
 def cmd_lessons(ctx, a):
     path = os.path.join(ctx.factory, "lessons.md")
     if a.action == "collect":
+        how = learn_apply(ctx)
         factory_sync(ctx)
         other = learn_claim(ctx)
         if other:
@@ -10054,10 +10114,11 @@ def cmd_lessons(ctx, a):
         findings = [f for it in items for f in it.get("factory_findings") or []]
         stats = learning_stats(ctx)
         out({"ok": True, "jobs": [it["job"] for it in items], "items": items, "findings": findings, "notes": notes,
-             "stats": stats, "review_stats": review_learning_stats(ctx), "lessons_file": path, "existing": read(path, "") or "",
+             "apply": how, "stats": stats, "review_stats": review_learning_stats(ctx), "lessons_file": path, "existing": read(path, "") or "",
              "next": ("draft lesson changes (new rules from the human's corrections and repeated findings, rewordings "
                       "for repeat offenders, removals for obsolete ones, moves of stable lessons into the knowledge, "
-                      "and merges when over the limit), let the human choose, then fx lessons update / graduate"
+                      "and merges when over the limit), %s, then fx lessons update / graduate"
+                      % ("apply them without asking" if how == "auto" else "let the human choose")
                       if items or stats["repeat_offenders"] or stats["maybe_obsolete"] or stats["graduate"]
                       or stats["over_limit"] else "nothing new to learn")})
         return
@@ -13229,16 +13290,20 @@ def cmd_logic(ctx, a):
             rows.append(row)
         # A listing only: nothing is applied or discarded here. A partial job (some pull requests merged, the others
         # closed) or a closed one waits for the user to apply it (fx logic apply) or skip it (fx logic skip).
-        out({"ok": True, "ready": [r for r in rows if r["state"] == "merged"],
+        how = learn_apply(ctx)
+        out({"ok": True, "apply": how, "ready": [r for r in rows if r["state"] == "merged"],
              "waiting": [dict({"job": r["job"], "state": r["state"], "pr": r["pr"]},
                               **({"repos": r["repos"]} if "repos" in r else {}),
                               **({"files": r["files"], "changes": r["changes"], "staged": r["staged"]}
                                  if r["state"] == "partial" else {}))
                          for r in rows if r["state"] != "merged"],
-             "next": "show the user each ready job's changes and ask about it, one job at a time; then fx logic apply "
-                     "--job <J> (or skip). A partial job (state partial: some pull requests merged, the others closed "
-                     "without a merge) is the user's call too: show which repositories merged, then apply or skip it. "
-                     "A closed one: ask, then skip it"})
+             "next": ("apply each ready job without asking: fx logic apply --job <J>; skip a closed one: fx logic skip "
+                      "--job <J>; tell the user what was applied. " if how == "auto" else
+                      "show the user each ready job's changes and ask about it, one job at a time; then fx logic apply "
+                      "--job <J> (or skip). ") +
+                     "A partial job (state partial: some pull requests merged, the others closed "
+                     "without a merge) is the user's call too: show which repositories merged, then apply or skip it"
+                     + ("" if how == "auto" else ". A closed one: ask, then skip it")})
         return
     job = ctx.load(a.job) if a.job else None
     if not job:
@@ -15839,6 +15904,582 @@ def cmd_capacity(ctx, a):
             own[key] = value
         write_atomic(path, json.dumps(own, indent=1) + "\n")
     out(capacity_data(ctx))
+
+
+# --------------------------------------------------------------------------
+# fx schedule: which of the person's own Jira tickets to do on which day
+#
+# The person gives only the time (3d, 5d, 1w). fx finds the open tickets assigned to them in this factory's own Jira
+# project, never in the person's other ones (with a Jira token; without
+# one the agent searches with its own Jira tools), adds what this machine knows (jobs, branches, how fast earlier jobs
+# went), an agent reads the tickets and proposes, and fx checks the proposal before anyone sees it. It only suggests:
+# nothing here writes to Jira or starts a job.
+
+SCHEDULE_DIR = "_schedules"  # jobs/_schedules/<time>/: what was found, the agent's schedule.json, schedule.md
+SCHEDULE_GROUPS = ("do", "ask", "wait", "later")
+SCHEDULE_MAX_DAYS = 20       # working days: a longer list is out of date before its end
+SCHEDULE_MAX_ISSUES = 50     # read in full, the most important first
+SCHEDULE_PER_DAY = 2         # tickets a day while this factory has too few finished jobs to tell
+SCHEDULE_SPAN_RE = re.compile(r"(\d{1,3})?\s*(?:(d|days?|ngày|ngay)|(w|weeks?|tuần|tuan))")
+SCHEDULE_BLOCKED_RE = re.compile(r"blocked by|depends on|requires|waits? (?:for|on)|bị chặn|phụ thuộc", re.I)
+JIRA_PROJECT_RE = re.compile(r"[A-Z][A-Z0-9_]+")
+
+
+def schedule_work_days(ctx):
+    """The days of the week people work, 1 (Monday) to 7: schedule.work_days, Monday to Friday by default."""
+    days = ctx.c("schedule.work_days", None) or [1, 2, 3, 4, 5]
+    if not isinstance(days, list) or any(type(d) is not int or not 1 <= d <= 7 for d in days):
+        raise FxError("schedule.work_days in factory.json must be a list of days, 1 (Monday) to 7 (Sunday)", code=3)
+    return sorted(set(days))
+
+
+def schedule_span(text, week):
+    """How many working days "3d", "5 days", "1w", "2 tuần" are; a week has `week` of them."""
+    t = unicodedata.normalize("NFC", text or "").strip().lower()
+    m = SCHEDULE_SPAN_RE.fullmatch(t)
+    n = int(m.group(1) or 1) * (week if m.group(3) else 1) if m else 0
+    if not 1 <= n <= SCHEDULE_MAX_DAYS:
+        raise FxError("say the time as days or weeks, like 3d, 5d, 1w or 2w (at most %d working days); got %r"
+                      % (SCHEDULE_MAX_DAYS, text))
+    return n
+
+
+def schedule_dates(n, work_days, start):
+    """The next n working days from `start`, itself included when it is one."""
+    days = []
+    while len(days) < n:
+        if start.isoweekday() in work_days:
+            days.append(start)
+        start += _dt.timedelta(days=1)
+    return days
+
+
+def schedule_history(ctx):
+    """What this factory's own jobs say: its open jobs, how long a finished one took from start to pull request, how
+    many were handed off on a day that had any, and the Jira projects its tickets come from."""
+    open_jobs, hours, per_date, projects = [], [], {}, set()
+    for jid in ctx.list_ids():
+        try:
+            j = ctx.load_exact(jid)
+        except (FxError, ValueError):
+            continue
+        key = str(j.get("issue_key") or "")
+        if j.get("jira_base") and KEY_RE.fullmatch(key):
+            projects.add(key.rsplit("-", 1)[0])
+        prs = [r.get("pr") for r in job_repo_rows(None, j) if r.get("pr")]
+        if j.get("stage") != "rejected":
+            open_jobs.append({"job": jid, "issue": key, "stage": j.get("stage"), "pull_requests": prs})
+        end = next((iso_ts(h.get("at")) for h in j.get("history") or [] if h.get("stage") == "handed-off"), None)
+        start = iso_ts(j.get("created_at"))
+        if start and end and end >= start:
+            hours.append((end - start) / 3600.0)
+            day = _dt.datetime.fromtimestamp(end).date().isoformat()
+            per_date[day] = per_date.get(day, 0) + 1
+    return {"jobs": open_jobs, "finished": len(hours), "days_with_a_finish": len(per_date),
+            "median_hours_start_to_pull_request": round(median(hours), 1) if hours else None,
+            "median_finished_per_day": median(list(per_date.values())), "projects": sorted(projects)}
+
+
+def schedule_per_day(ctx, asked, hist):
+    """(tickets a day, where the number comes from)."""
+    if asked:
+        return asked, "the person said so"
+    own = ctx.c("schedule.per_day", 0) or 0
+    if type(own) is not int or own < 0:
+        raise FxError("schedule.per_day in factory.json must be a whole number (0: from the finished jobs)", code=3)
+    if own:
+        return own, "schedule.per_day in factory.json"
+    if hist["finished"] >= 3 and hist["days_with_a_finish"] >= 2:
+        return hist["median_finished_per_day"], "what this factory finished on a usual day (%d jobs on %d days)" % (
+            hist["finished"], hist["days_with_a_finish"])
+    return SCHEDULE_PER_DAY, "a guess: this factory has too few finished jobs to tell"
+
+
+def issue_blockers(fields):
+    """The keys of the open issues Jira's links say this one waits for."""
+    found = []
+    for l in fields.get("issuelinks") or []:
+        for side in ("inward", "outward"):
+            other = l.get(side + "Issue") or {}
+            if not other.get("key") or not SCHEDULE_BLOCKED_RE.search(str((l.get("type") or {}).get(side) or "")):
+                continue
+            cat = (((other.get("fields") or {}).get("status") or {}).get("statusCategory") or {}).get("key")
+            if cat != "done":
+                found.append(other["key"])
+    return sorted(set(found))
+
+
+def schedule_issues(ctx, base, jql, folder):
+    """The person's open tickets, through the Jira API: each one written whole to issues/<KEY>.md, and the facts fx
+    checks the schedule with. Returns (tickets, the keys left out because there were too many)."""
+    j, keys, token = Jira(base), [], None
+    while True:
+        body = {"jql": jql, "fields": ["summary"], "maxResults": 100}
+        if token:
+            body["nextPageToken"] = token
+        page = j.req("POST", "/rest/api/3/search/jql", body)
+        keys += [i["key"] for i in page.get("issues") or [] if i.get("key") and i["key"] not in keys]
+        token = page.get("nextPageToken")
+        if not token or page.get("isLast"):
+            break
+    rows = []
+    for key in keys[:SCHEDULE_MAX_ISSUES]:
+        data = j.issue(key)
+        f = data.get("fields") or {}
+        path = os.path.join(folder, "issues", "%s.md" % key)
+        write_atomic(path, render_issue(data, base, [{"filename": a.get("filename", "file"), "mimeType": a.get(
+            "mimeType", ""), "size": a.get("size", 0)} for a in f.get("attachment") or []]))
+        rows.append({"key": key, "summary": f.get("summary") or "", "type": value_to_md(f.get("issuetype")),
+                     "status": value_to_md(f.get("status")), "priority": value_to_md(f.get("priority")),
+                     "due": f.get("duedate"), "blocked_by": issue_blockers(f),
+                     "sub_tasks": [s.get("key") for s in f.get("subtasks") or []], "file": path})
+    return rows, keys[SCHEDULE_MAX_ISSUES:]
+
+
+def schedule_branches(ctx):
+    """{issue key: ["repo: branch"]} of the branches on the remotes that name an issue: someone may be on it already."""
+    found, notes = {}, []
+    for r in ctx.repos:
+        try:
+            heads, _ = remote_heads(ctx.url(r["name"]))
+        except FxError as e:
+            notes.append("branches of %s not read: %s" % (r["name"], e))
+            continue
+        for h in sorted(heads):
+            for key in set(KEY_RE.findall(h)):
+                found.setdefault(key, []).append("%s: %s" % (r["name"], h))
+    return found, notes
+
+
+def cmd_schedule(ctx, a):
+    if a.action in ("new", "check") and not a.arg:
+        raise FxError("fx schedule new <time>, like 3d or 1w; fx schedule check <id>")
+    {"new": schedule_new, "check": schedule_check, "show": schedule_show, "next": schedule_show,
+     "done": schedule_done}[a.action](ctx, a)
+
+
+# The schedule that is worked through: jobs/_schedules/current.json (the days as they were proposed, and what the person
+# marked) and current.md, the same to read. It is one person's plan, so it is not in git. How far each ticket is comes
+# from its job every time, never from a note somebody has to keep up.
+
+SCHEDULE_OVER = ("done", "merged")
+
+
+def schedule_current_path(ctx, name="current.json"):
+    return os.path.join(ctx.jobs, SCHEDULE_DIR, name)
+
+
+def schedule_current(ctx):
+    try:
+        cur = json.loads(read(schedule_current_path(ctx), "") or "null")
+    except ValueError:
+        cur = None
+    if not isinstance(cur, dict) or not cur.get("days"):
+        raise FxError("no schedule is saved here yet: /auto-factory:code schedule 3d (or 5d, 1w, 2w) makes one", code=3,
+                      extra={"next": "ask-time"})
+    return cur
+
+
+def schedule_state(ctx, key, marks):
+    """(state, job id, pull requests) of a ticket: done (the person said so), merged, review (its pull request waits for
+    a person), closed (without a merge), working, rejected or todo."""
+    if key in marks:
+        return "done", None, []
+    mine = []
+    for jid in ctx.list_ids():
+        try:
+            j = ctx.load_exact(jid)
+        except (FxError, ValueError):
+            continue
+        if j.get("issue_key") == key:
+            mine.append(j)
+    if not mine:
+        return "todo", None, []
+    job = max(mine, key=lambda j: j.get("created_at") or "")
+    prs = [r["pr"] for r in job_repo_rows(None, job) if r.get("pr")]
+    if job.get("stage") == "rejected":
+        return "rejected", job["id"], prs
+    if job.get("stage") != "handed-off":
+        return "working", job["id"], prs
+    try:
+        got = job_merged(ctx, job)
+    except FxError:  # the host cannot be asked right now: not known to be merged
+        got = "open"
+    return {"merged": "merged", "closed": "closed"}.get(got, "review"), job["id"], prs
+
+
+def schedule_progress(ctx, cur):
+    """The saved days with each ticket's state now, written to current.md too, and the tickets to run next: up to 3 of
+    the first day that has one whose earlier tickets are all merged or done."""
+    marks, states = cur.get("marks") or {}, {}
+    rows = [t for d in cur["days"] for t in d["tickets"]]
+    for t in rows:
+        states[t["key"]] = schedule_state(ctx, t["key"], marks)
+    days, run_ = [], []
+    for d in cur["days"]:
+        out_, ready = [], []
+        for t in d["tickets"]:
+            state, job, prs = states[t["key"]]
+            waits = [k for k in t.get("after") or [] if states.get(k, ("todo",))[0] not in SCHEDULE_OVER]
+            row = {"key": t["key"], "summary": t["summary"], "why": t["why"], "state": state}
+            if state == "todo" and waits:
+                row["waits_for"] = waits
+            elif state == "todo":
+                ready.append(t["key"])
+            if job:
+                row["job"] = job
+            if prs:
+                row["pull_requests"] = prs
+            out_.append(row)
+        days.append({"day": d["day"], "date": d["date"], "tickets": out_})
+        run_ = run_ or ready[:3]
+    count = lambda *names: sum(1 for s in states.values() if s[0] in names)
+    cell = lambda s: re.sub(r"\s+", " ", str(s)).replace("|", "/")
+    md = ["# Schedule %s to %s" % (days[0]["date"], days[-1]["date"]), "",
+          "%d of %d tickets finished. As of %s." % (count(*SCHEDULE_OVER), len(states), now()[:16].replace("T", " ")), "",
+          "| Day | Date | Ticket | Summary | State |", "|---|---|---|---|---|"]
+    for d in days:
+        md += ["| %d | %s | %s | %s | %s |" % (d["day"], d["date"], t["key"], cell(t["summary"]), t["state"] + (
+            ", after %s" % ", ".join(t["waits_for"]) if t.get("waits_for") else "")) for t in d["tickets"]]
+    if run_:
+        md += ["", "Next: `%s`" % session_command(run_)]
+    path = schedule_current_path(ctx, "current.md")
+    write_atomic(path, "\n".join(md) + "\n")
+    return {"ok": True, "schedule": cur["id"], "file": path, "days": days, "finished": count(*SCHEDULE_OVER),
+            "tickets": len(states), "run": run_, "command": session_command(run_) if run_ else None}
+
+
+def schedule_show(ctx, a):
+    res = schedule_progress(ctx, schedule_current(ctx))
+    if a.action == "next":
+        rows = [t for d in res["days"] for t in d["tickets"]]
+        res = {k: res[k] for k in ("ok", "schedule", "file", "finished", "tickets", "run", "command")}
+        res["waiting"] = [{k: t[k] for k in ("key", "state", "job", "pull_requests", "waits_for") if t.get(k)}
+                          for t in rows if t["state"] not in SCHEDULE_OVER and t["key"] not in res["run"]]
+        res["next"] = "run" if res["run"] else "finished" if res["finished"] == res["tickets"] else "waiting"
+    else:
+        res["next"] = "report"
+    out(res)
+
+
+def schedule_done(ctx, a):
+    """Tickets finished without a job of this factory (done by hand, or elsewhere), or no longer wanted here."""
+    cur = schedule_current(ctx)
+    keys = [k.upper() for x in a.arg for k in x.split(",") if k]
+    known = {t["key"] for d in cur["days"] for t in d["tickets"]}
+    bad = [k for k in keys if k not in known]
+    if bad or not keys:
+        raise FxError("not in the saved schedule: %s" % (", ".join(bad) or "name the tickets"))
+    for k in keys:
+        cur.setdefault("marks", {})[k] = now()
+    write_atomic(schedule_current_path(ctx), json.dumps(cur, indent=1, ensure_ascii=False) + "\n")
+    out(dict(schedule_progress(ctx, cur), next="report"))
+
+
+def schedule_new(ctx, a):
+    work = schedule_work_days(ctx)
+    n = schedule_span(" ".join(a.arg), len(work))
+    if a.per_day is not None and a.per_day < 1:
+        raise FxError("--per-day must be 1 or more")
+    try:
+        start = _dt.date.fromisoformat(a.start) if a.start else _dt.date.today()
+    except ValueError:
+        raise FxError("--from takes a date like 2026-01-31, got %r" % a.start)
+    dates = schedule_dates(n, work, start)
+    hist = schedule_history(ctx)
+    projects = [p.strip().upper() for p in a.projects.split(",") if p.strip()] if a.projects else \
+        ctx.c("jira.projects", None) or hist["projects"]
+    if not isinstance(projects, list) or any(not JIRA_PROJECT_RE.fullmatch(str(p)) for p in projects):
+        raise FxError("a Jira project is its key, like ABC (--projects ABC,DEF, or jira.projects in factory.json)")
+    if not projects:  # never every project the person has tickets in: a factory serves one
+        raise FxError("which Jira project this factory works on is not known yet: set jira.projects in factory.json, like "
+                      "[\"ABC\"], then run this again", code=3, extra={"next": "ask-project"})
+    base = os.environ.get("FX_JIRA_API_OVERRIDE") or os.environ.get("JIRA_BASE_URL") or ctx.c("jira.base_url") or \
+        last_jira_base(ctx)
+    if not base:
+        raise FxError("no Jira site is known yet: set jira.base_url in factory.json (like https://team.atlassian.net)",
+                      code=3)
+    base = base.rstrip("/")
+    jql = "project in (%s) AND assignee = currentUser() AND statusCategory != Done " \
+          "ORDER BY priority DESC, duedate ASC, updated DESC" % ", ".join('"%s"' % p for p in projects)
+    per_day, per_day_from = schedule_per_day(ctx, a.per_day, hist)
+    sid = _dt.datetime.now().strftime("%Y%m%d-%H%M%S")
+    folder = os.path.join(ctx.jobs, SCHEDULE_DIR, sid)
+    os.makedirs(folder, exist_ok=True)
+    facts = {"id": sid, "site": site_of(base), "jql": jql, "projects": projects, "per_day": per_day,
+             "per_day_from": per_day_from, "days": [{"day": i, "date": d.isoformat(), "weekday": d.isoweekday()}
+                                                    for i, d in enumerate(dates, 1)]}
+    notes = []
+    if jira_mode(ctx) == "api":
+        facts["tickets"], left = schedule_issues(ctx, base, jql, folder)
+        if left:
+            notes.append("only the %d most important tickets were read; not looked at: %s" % (
+                SCHEDULE_MAX_ISSUES, ", ".join(left)))
+        if not facts["tickets"]:
+            out({"ok": True, "schedule": sid, "next": "none", "jql": jql, "notes": notes,
+                 "says": "no open ticket is assigned to you there"})
+            return
+    facts["branches"], missed = schedule_branches(ctx)
+    facts["jobs"], facts["files_of_running_jobs"] = hist["jobs"], other_jobs_files(ctx, {"id": None})
+    facts["history"] = {k: hist[k] for k in ("finished", "median_hours_start_to_pull_request")}
+    facts["notes"] = notes + missed
+    write_atomic(os.path.join(folder, "facts.json"), json.dumps(facts, indent=1, ensure_ascii=False) + "\n")
+    lines = ["Follow %s" % os.path.join(SKILL_DIR, "schedule.md"),
+             "Facts from fx (days, tickets a day, jobs, branches%s): %s" % (
+                 ", tickets" if "tickets" in facts else "", os.path.join(folder, "facts.json")),
+             "Knowledge of the project: %s" % knowledge_dir(ctx), "Business logic: %s" % logic_dir(ctx),
+             "Human language: %s" % (ctx.c("language") or a.language or "the language most of the tickets are in"),
+             "Tickets: %s" % ("in facts.json, each one whole in its `file`; do not call Jira" if "tickets" in facts else
+                              "not read yet: search with your Atlassian (Jira) tools, site %s, JQL: %s" % (
+                                  facts["site"], jql)),
+             "Result file: %s (fx reads only this file, never your reply)" % os.path.join(folder, "schedule.json")]
+    pfile, short = prompt_by_file(folder, "schedule", "\n".join(lines))
+    out({"ok": True, "schedule": sid, "days": n, "from": facts["days"][0]["date"], "to": facts["days"][-1]["date"],
+         "tickets": len(facts["tickets"]) if "tickets" in facts else None, "per_day": per_day,
+         "per_day_from": per_day_from, "notes": facts["notes"], "next": "agent", "model": "sonnet", "prompt": short,
+         "prompt_file": pfile, "then": "%s schedule check %s" % (FX_CMD, sid)})
+
+
+def schedule_problems(facts, data):
+    """What is wrong with the agent's schedule.json, in words it can act on; [] when it holds."""
+    rows = data.get("tickets") if isinstance(data, dict) else None
+    if not isinstance(rows, list) or any(not isinstance(r, dict) for r in rows):
+        return ["`tickets` must be a list of objects"]
+    bad, seen = [], {}
+    for r in rows:
+        key, group = str(r.get("key") or ""), r.get("group")
+        if not KEY_RE.fullmatch(key):
+            bad.append("%r is not an issue key" % key)
+            continue
+        if key in seen:
+            bad.append("%s is there twice" % key)
+        seen[key] = r
+        if group not in SCHEDULE_GROUPS:
+            bad.append("%s: group must be one of %s" % (key, ", ".join(SCHEDULE_GROUPS)))
+        if not str(r.get("why") or "").strip():
+            bad.append("%s: no `why`" % key)
+        for name in ("after", "questions"):
+            if not isinstance(r.get(name) or [], list) or any(not isinstance(x, str) for x in r.get(name) or []):
+                bad.append("%s: `%s` must be a list of texts" % (key, name))
+                r[name] = []
+        if group == "ask" and not r.get("questions"):
+            bad.append("%s: group ask needs its `questions`" % key)
+        if group == "do" and (type(r.get("day")) is not int or not 1 <= r["day"] <= len(facts["days"])):
+            bad.append("%s: `day` must be a number from 1 to %d" % (key, len(facts["days"])))
+            r["day"] = 0
+    known = {t["key"]: t for t in facts["tickets"]} if "tickets" in facts else None
+    found = list(known) if known is not None else data.get("found")
+    if not isinstance(found, list) or any(not isinstance(k, str) for k in found):
+        return bad + ["`found` must list the key of every ticket the search returned"]
+    missing, extra = sorted(set(found) - set(seen)), sorted(set(seen) - set(found))
+    if missing:
+        bad.append("found but in no group: %s" % ", ".join(missing))
+    if extra:
+        bad.append("not among the tickets found: %s" % ", ".join(extra))
+    foreign = sorted(k for k in seen if k.rsplit("-", 1)[0] not in facts["projects"])
+    if foreign:
+        bad.append("not of this factory's project (%s): %s" % (", ".join(facts["projects"]), ", ".join(foreign)))
+    per = {}
+    for key, r in seen.items():
+        if r.get("group") != "do" or not r.get("day"):
+            continue
+        per.setdefault(r["day"], []).append(key)
+        for k in ((known or {}).get(key) or {}).get("blocked_by") or []:
+            if k not in (r.get("after") or []):
+                bad.append("%s: Jira says %s blocks it and is open; put it in `after`" % (key, k))
+        for k in r.get("after") or []:
+            other = seen.get(k) or {}
+            if other.get("group") != "do":
+                bad.append("%s waits for %s, which has no day here: its group is wait" % (key, k))
+            elif other.get("day") and other["day"] >= r["day"]:
+                bad.append("%s waits for %s to be merged, so its day must be later than day %d" % (key, k, other["day"]))
+    bad += ["day %d has %d tickets (%s), at most %d fit" % (d, len(ks), ", ".join(ks), facts["per_day"])
+            for d, ks in sorted(per.items()) if len(ks) > facts["per_day"]]
+    return bad
+
+
+def schedule_late(facts, rows):
+    """Tickets whose due date comes before their day, or inside this time while they have no day."""
+    known = {t["key"]: t for t in facts.get("tickets") or []}
+    dates, late = {d["day"]: d["date"] for d in facts["days"]}, []
+    for r in rows:
+        due = str((known.get(r["key"]) or r).get("due") or "")[:10]
+        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", due):
+            continue
+        at = dates.get(r.get("day")) if r["group"] == "do" else None
+        if (at and due < at) or (not at and due <= facts["days"][-1]["date"]):
+            late.append({"key": r["key"], "due": due, "planned": at})
+    return late
+
+
+def schedule_check(ctx, a):
+    sid = " ".join(a.arg)
+    folder = os.path.join(ctx.jobs, SCHEDULE_DIR, sid)
+    if not re.fullmatch(r"\d{8}-\d{6}", sid) or not os.path.isfile(os.path.join(folder, "facts.json")):
+        raise FxError("no schedule %r here (fx schedule new <time> makes one)" % sid)
+    facts, path = json.loads(read(os.path.join(folder, "facts.json"))), os.path.join(folder, "schedule.json")
+    try:
+        data = json.loads(read(path, "") or "")
+        bad = schedule_problems(facts, data)
+    except ValueError:
+        bad = ["it is missing or not valid JSON"]
+    if bad:
+        raise FxError("%s does not hold: %s" % (path, "; ".join(bad)), code=6,
+                      extra={"retry_agent": "schedule", "problems": bad})
+    known = {t["key"]: t for t in facts.get("tickets") or []}
+    rows = []
+    for r in data["tickets"]:
+        row = {k: r[k] for k in ("key", "group", "day", "after", "questions") if r.get(k)}
+        row.update(summary=str((known.get(r["key"]) or r).get("summary") or "")[:200], why=str(r["why"]).strip()[:400])
+        rows.append(row)
+    days = []
+    for d in facts["days"]:
+        mine = [r for r in rows if r["group"] == "do" and r["day"] == d["day"]]
+        keys = [r["key"] for r in mine]
+        days.append(dict(d, tickets=[{k: v for k, v in r.items() if k not in ("group", "day")} for r in mine],
+                         commands=["/auto-factory:code %s" % ",".join(keys[i:i + 3]) for i in range(0, len(keys), 3)]))
+    rest = {g: [{k: v for k, v in r.items() if k not in ("group", "day")} for r in rows if r["group"] == g]
+            for g in SCHEDULE_GROUPS[1:]}
+    late = schedule_late(facts, data["tickets"])
+    notes = facts["notes"] + [str(x)[:400] for x in (data.get("notes") if isinstance(data.get("notes"), list) else [])]
+    cell = lambda s: re.sub(r"\s+", " ", str(s)).replace("|", "/")
+    md = ["# Schedule %s to %s" % (days[0]["date"], days[-1]["date"]), "",
+          "At most %d tickets a day (%s)." % (facts["per_day"], facts["per_day_from"]), "",
+          "| Day | Date | Ticket | Summary | Why |", "|---|---|---|---|---|"]
+    for d in days:
+        md += ["| %d | %s | %s | %s | %s |" % (d["day"], d["date"], t["key"], cell(t["summary"]), cell(t["why"]))
+               for t in d["tickets"]] or ["| %d | %s | - | | |" % (d["day"], d["date"])]
+    for g, title in (("ask", "Needs answers first"), ("wait", "Not now"), ("later", "Does not fit in this time")):
+        if rest[g]:
+            md += ["", "## " + title, ""]
+            for t in rest[g]:
+                md += ["- %s %s: %s" % (t["key"], cell(t["summary"]), cell(t["why"]))]
+                md += ["  - %s" % cell(q) for q in t.get("questions") or []]
+    if late:
+        md += ["", "## Due dates at risk", ""] + ["- %s is due %s, %s" % (
+            x["key"], x["due"], "planned for %s" % x["planned"] if x["planned"] else "and has no day here") for x in late]
+    if notes:
+        md += ["", "## Notes", ""] + ["- " + cell(x) for x in notes]
+    write_atomic(os.path.join(folder, "schedule.md"), "\n".join(md) + "\n")
+    write_atomic(schedule_current_path(ctx), json.dumps({"id": sid, "days": days, "marks": {}}, indent=1,
+                                                        ensure_ascii=False) + "\n")  # replaces the one before
+    saved = schedule_progress(ctx, schedule_current(ctx))["file"]
+    out(dict({"ok": True, "schedule": sid, "file": os.path.join(folder, "schedule.md"), "saved": saved, "days": days,
+              "per_day": facts["per_day"], "per_day_from": facts["per_day_from"], "late": late, "notes": notes,
+              "next": "report"}, **rest))
+
+
+# --------------------------------------------------------------------------
+# fx session open: a new chat session for the tickets this one has no room for, or for a review
+#
+# A session drives at most 3 jobs, so the rest goes to a new one; a review (--review) has one of its own, so that it
+# carries nothing of the jobs. fx opens it, only after the person said yes (--yes;
+# without it nothing opens and the answer is what to ask them): a Claude tab in the editor with the
+# command filled in (the editor never sends it by itself: the person presses Enter), or, for a person who is away, a
+# terminal with Claude Code's Remote Control on, which starts at once and is answered from the phone or claude.ai/code.
+# Where neither can be opened, the answer is the command to paste, as before.
+
+SESSIONS_DIR = "_sessions"  # jobs/_sessions/: the small scripts a terminal is opened with
+SESSION_WAYS = ("tab", "remote", "print")
+EDITOR_SCHEMES = {"com.microsoft.VSCode": "vscode", "com.microsoft.VSCodeInsiders": "vscode-insiders"}
+SESSION_REF_RE = re.compile(r"[A-Z][A-Z0-9_]+-\d+|https?://[A-Za-z0-9._~:/?#@!&=%+-]+")
+# What belongs to the session fx runs in, and must not reach the new one when its terminal inherits it.
+SESSION_ENV_CLEAR = ("for v in $(compgen -e); do case \"$v\" in CLAUDE_CONFIG_DIR) ;; "
+                     "CLAUDE*|VSCODE_*|AI_AGENT|ELECTRON_*) unset \"$v\" ;; esac; done")
+
+
+def session_command(refs, remote=False, best_of=0, review=False):
+    """What a person would type in a new session; the name is this install's (plugin, or install.sh's skill)."""
+    name = "/auto-factory%s%s" % ("-" if os.path.basename(SKILL_DIR) == "auto-factory-code" else ":",
+                                  "review" if review else "code")
+    if not refs and not review:
+        return ""  # an empty session: the person types there
+    if review:  # the review command takes one ticket or merge request, or none to choose from its list, and no option
+        return " ".join([name] + refs)
+    return "%s %s%s%s" % (name, ",".join(refs), " --best-of %d" % best_of if best_of else "", " --remote" if remote else "")
+
+
+def session_launch(argv):
+    """Run a program that opens a window. Returns what went wrong, or None."""
+    try:
+        p = run(argv, check=False, timeout=30)
+    except (OSError, subprocess.TimeoutExpired, FxError) as e:
+        return str(e)
+    return None if p.returncode == 0 else ((p.stdout or "").strip()[-300:] or "%s ended with %d" % (argv[0], p.returncode))
+
+
+def session_tab(ctx, command):
+    """A Claude tab in the editor this session runs in, the command filled in. A link opens in the window that has the
+    focus, so the factory's own window is brought to the front first."""
+    url = "://anthropic.claude-code/open" + ("?prompt=" + urllib.parse.quote(command, safe="") if command else "")
+    if platform.system() == "Darwin":
+        app = os.environ.get("__CFBundleIdentifier")
+        app = app if app in EDITOR_SCHEMES else "com.microsoft.VSCode"
+        bad = session_launch(["open", "-b", app, ctx.factory])
+        if bad:
+            return bad
+        time.sleep(1.5)
+        return session_launch(["open", EDITOR_SCHEMES[app] + url])
+    if platform.system() == "Linux" and shutil.which("xdg-open"):
+        return session_launch(["xdg-open", "vscode" + url])
+    return "fx cannot open an editor tab on this system"
+
+
+def session_terminal(ctx, command, remote, name):
+    """A Terminal window in the factory folder that runs Claude Code with the command, sent at once."""
+    if platform.system() != "Darwin":
+        return "fx opens a terminal by itself only on macOS"
+    claude = os.environ.get("CLAUDE_CODE_EXECPATH") or shutil.which("claude")
+    if not claude or not os.access(claude, os.X_OK):
+        return "the claude program was not found"
+    path = os.path.join(ctx.jobs, SESSIONS_DIR, "%s.command" % _dt.datetime.now().strftime("%Y%m%d-%H%M%S"))
+    argv = [claude] + (["--remote-control", name] if remote else []) + ([command] if command else [])
+    write_atomic(path, "#!/bin/bash\n%s\ncd %s || exit 1\nexec %s\n" % (
+        SESSION_ENV_CLEAR, shlex.quote(ctx.factory), " ".join(shlex.quote(x) for x in argv)))
+    os.chmod(path, 0o700)
+    return session_launch(["open", "-a", "Terminal", path])
+
+
+def cmd_session(ctx, a):
+    refs = [r for x in a.refs for r in x.split(",") if r]
+    refs = [r if r.startswith("http") else r.upper() for r in refs]
+    bad = [r for r in refs if not SESSION_REF_RE.fullmatch(r)]
+    if bad:
+        raise FxError("name the tickets by key or Jira link; not one: %s" % ", ".join(bad))
+    if a.review and (len(refs) > 1 or a.best_of):
+        raise FxError("a review is of one ticket or merge request: open a session for each, without --best-of")
+    way = "remote" if a.remote else "tab" if a.tab else ctx.c("sessions.open", None) or "tab"
+    if way not in SESSION_WAYS:
+        raise FxError("sessions.open in factory.json is %r: use %s" % (way, ", ".join(SESSION_WAYS)), code=3)
+    remote = way == "remote"
+    command = session_command(refs, a.remote, a.best_of, a.review)
+    res = {"ok": True, "command": command, "folder": ctx.factory, "opened": None, "next": "paste"}
+    if way == "print":
+        out(res)
+        return
+    if not a.yes:  # never by itself: a session costs usage and starts work, so the person says yes to each one
+        again = " ".join([FX_CMD, "session open"] + [shlex.quote(r) for r in refs] + (["--review"] if a.review else [])
+                         + (["--best-of %d" % a.best_of] if a.best_of else []) + ["--yes"])
+        res.update(next="ask", suggest=way, tab=again + " --tab", remote=again + " --remote",
+                   says="nothing was opened: ask the user whether to open a new session for this, and how")
+        out(res)
+        return
+    editor = os.environ.get("CLAUDE_CODE_ENTRYPOINT") == "claude-vscode" or os.environ.get("TERM_PROGRAM") == "vscode"
+    name = " ".join([ctx.c("project.name") or os.path.basename(ctx.factory)] + (["review"] if a.review else []) + [
+        r.rstrip("/").rsplit("/", 1)[-1] for r in refs])
+    if remote or not editor:
+        why = session_terminal(ctx, command, remote, name[:80])
+        res["opened"] = None if why else "remote" if remote else "terminal"
+    else:
+        why = session_tab(ctx, command)
+        res["opened"] = None if why else "tab"
+    if why:
+        res["why_not"] = why
+    else:
+        res["next"] = "press-enter" if res["opened"] == "tab" and command else "started"
+        if remote:
+            res["name"] = name[:80]
+    out(res)
 
 
 # --- fx run: a program that is not where the command runs
@@ -30589,15 +31230,15 @@ def review_run_prompt(ctx, job):
     return [head + ". What it shows outweighs what you infer from reading; cite the call number as evidence."]
 
 
-def review_run_lines(job, brief=False):
+def review_run_lines(job, brief=False, short=False):
     """Said in the report and on the ticket: what really ran, so nobody takes a reading of the code for a test. The ticket
     gets what failed and what did not run; every call stays in the report."""
     ran = job.get("run") or {}
     checks = ["The repository's own check `%s`: exit %s." % (c["command"], c["exit"]) for c in job.get("repo_checks") or []]
-    return review_ran_lines(ran, brief) + ([""] + checks if checks else [])
+    return review_ran_lines(ran, brief, short) + ([""] + checks if checks else [])
 
 
-def review_ran_lines(ran, brief=False):
+def review_ran_lines(ran, brief=False, short=False):
     if ran.get("waived"):
         return ["**The code was not run for this review:** %s. What follows comes from reading it." % ran["waived"]]
     if not ran:
@@ -30607,6 +31248,12 @@ def review_ran_lines(ran, brief=False):
     rows = ["At commit `%s`%s: %d real API calls, %d requirement(s) passed, %d failed, %d not run." % (
         (ran.get("commit") or "")[:10], " (the target branch, since this is merged)" if ran.get("merged") else "",
         ran.get("calls") or 0, count("pass"), count("fail"), count("not runnable"))]
+    if short:  # on a ticket: which ones, not each one's calls and reasons, which are in the review's report
+        named = lambda word: ", ".join("R%s" % n for n, r in sorted(res.items(), key=lambda x: int(x[0]))
+                                       if r["result"] == word)
+        rows += ["- %s: %s" % (title, named(word)) for title, word in (("Failed", "fail"), ("Not run", "not runnable"))
+                 if count(word)]
+        return rows + (["- Partly simulated rather than waited for"] if ran.get("simulated") else [])
     rows += ["- R%s: %s%s" % (n, r["result"], ": " + r["why"] if r.get("why") else " (calls %s)" % ", ".join(str(c) for c in r["calls"]))
              for n, r in sorted(res.items(), key=lambda x: int(x[0])) if not brief or r["result"] != "pass"]
     if ran.get("simulated"):
@@ -30946,10 +31593,26 @@ def review_result(ctx, a):
         out({"ok": True, "review": job["id"], "stage": job["stage"], "next": REVIEW_NEXT[job["stage"]]})
 
 
-def review_finding_lines(mr, head, i, f):
+FINDING_PART_RE = re.compile(r"(?:^|(?<=\s))(Repro|Requirement|Accept|Evidence|Fix|Checked against|Type|Impact|Unsure):\s")
+
+
+def finding_short(text, tickets):
+    """A finding on a ticket: what is wrong and what settles it. How to reproduce it too when no follow-up ticket has it."""
+    bits = FINDING_PART_RE.split(text or "")
+    parts = dict(zip(bits[1::2], bits[2::2]))
+    rows = [brief(bits[0], 280)]
+    rows += ["   %s: %s" % (k, brief(parts[k], 200)) for k in ([] if tickets else ["Repro"]) + [
+        "Accept" if "Accept" in parts else "Fix"] if parts.get(k, "").strip()]
+    return rows
+
+
+def review_finding_lines(mr, head, i, f, short=None):
+    """short: None writes the whole finding (a follow-up ticket, the report); else on a comment, True when follow-up
+    tickets carry the detail and False when the comment is all the dev gets."""
     tag = {"must-fix": " [must fix before merging]", "later": " [can wait: follow-up ticket]"}.get(f.get("decided"), "")
-    rows = ["%d. [%s]%s %s%s" % (i, f["severity"], tag, f["text"],
-                                 " (verifier: unsure)" if f.get("verified") == "unsure" else "")]
+    text = [f["text"]] if short is None else finding_short(f["text"], short)
+    rows = ["%d. [%s]%s %s%s" % (i, f["severity"], tag, text[0],
+                                 " (verifier: unsure)" if f.get("verified") == "unsure" else "")] + text[1:]
     if f.get("path"):
         rows.append("   %s/-/blob/%s/%s#L%d" % (mr["url"].split("/-/merge_requests/")[0], head, f["path"], f["line"]))
     return rows
@@ -30960,7 +31623,8 @@ def review_confirm(comment, target, assignee, tickets=None):
     return hashlib.sha256(json.dumps(said).encode("utf-8", "backslashreplace")).hexdigest()[:12]
 
 
-def review_comment(ctx, job, chosen, clean):
+def review_comment(ctx, job, chosen, clean, tickets=False):
+    short = jira_short(ctx)
     mr, head = job["mr"], (job.get("head") or job["mr"]["head"])
     title = "**Review of MR !%s** at commit `%s`: %s" % (mr["iid"], head[:10], mr["title"])
     md = [title, "", mr["url"], ""]
@@ -30971,8 +31635,8 @@ def review_comment(ctx, job, chosen, clean):
         return "\n".join(md)
     earlier = section(read(os.path.join(review_rdir(ctx, job), "review-requirement.md"), ""), "Previous findings")
     if earlier:
-        md += ["### Since the last review", "", earlier, ""]
-    md += ["### Run in a throw-away sandbox", ""] + review_run_lines(job, brief=True) + [""]
+        md += ["### Since the last review", ""] + (brief_items(earlier, 15, 160) if short else [earlier]) + [""]
+    md += ["### Run in a throw-away sandbox", ""] + review_run_lines(job, brief=True, short=short) + [""]
     if clean:
         md += ["No findings to raise at this commit.", ""]
         return "\n".join(md)
@@ -30981,7 +31645,7 @@ def review_comment(ctx, job, chosen, clean):
         md += verdict["lines"]
     md += ["### Findings (%d)" % len(chosen), ""]
     for i, f in enumerate(chosen, 1):
-        md += review_finding_lines(mr, head, i, f)
+        md += review_finding_lines(mr, head, i, f, bool(tickets) if short else None)
     return "\n".join(md) + "\n"
 
 
@@ -31045,7 +31709,7 @@ def review_draft(ctx, a):
     tickets, extra = review_follow_ups(ctx, a, job, chosen)
     notes += review_summary_notes(a, chosen)
     comment = review_link_codes(ctx, job, review_two_parts(ctx, review_summary_text(a.summary_file, "--summary-file"),
-                                                           review_comment(ctx, job, chosen, a.clean) + "\n".join(extra)))
+                                                           review_comment(ctx, job, chosen, a.clean, tickets) + "\n".join(extra)))
     write_atomic(os.path.join(rdir, "comment.md"), comment)
     confirm = review_confirm(comment, target, a.assignee, tickets)
     verdict = review_verdict(chosen, job["mr"].get("state") == "merged")
@@ -31354,6 +32018,7 @@ def review_fit_result(ctx, a):
 
 
 def ticket_comment(ctx, run, members, names, chosen, fit_chosen, clean):
+    short = jira_short(ctx)
     md = ["**Review of %d merge requests of %s**" % (len(members), run["key"]), ""]
     for m in members:
         mr = m["mr"]
@@ -31371,9 +32036,10 @@ def ticket_comment(ctx, run, members, names, chosen, fit_chosen, clean):
     for m in members:
         earlier = section(read(os.path.join(review_rdir(ctx, m), "review-requirement.md"), ""), "Previous findings")
         if earlier:
-            md += ["### Since the last review: %s" % names[m["id"]], "", earlier, ""]
+            md += ["### Since the last review: %s" % names[m["id"]], ""] + (
+                brief_items(earlier, 15, 160) if short else [earlier]) + [""]
     for m in members:
-        md += ["### Run in a throw-away sandbox: %s" % names[m["id"]], ""] + review_run_lines(m, brief=True) + [""]
+        md += ["### Run in a throw-away sandbox: %s" % names[m["id"]], ""] + review_run_lines(m, brief=True, short=short) + [""]
     if clean:
         md += ["No findings to raise at these commits.", ""]
         return "\n".join(md)
@@ -31386,13 +32052,14 @@ def ticket_comment(ctx, run, members, names, chosen, fit_chosen, clean):
         if rows:
             md += ["### %s !%s: findings (%d)" % (names[m["id"]], m["mr"]["iid"], len(rows)), ""]
             for i, f in enumerate(rows, 1):
-                md += review_finding_lines(m["mr"], m.get("head") or m["mr"]["head"], i, f)
+                md += review_finding_lines(m["mr"], m.get("head") or m["mr"]["head"], i, f, False if short else None)
             md.append("")
     if fit_chosen:
         md += ["### Between the merge requests (%d)" % len(fit_chosen), ""]
         md += ["%d. [%s]%s %s: %s" % (i, f["severity"], {"must-fix": " [must fix before merging]",
                                                           "later": " [can wait: follow-up ticket]"}.get(f.get("decided"), ""),
-                                       f["repo"], f["text"]) for i, f in enumerate(fit_chosen, 1)]
+                                       f["repo"], "\n".join(finding_short(f["text"], False)) if short else f["text"])
+               for i, f in enumerate(fit_chosen, 1)]
     return "\n".join(md).rstrip("\n") + "\n"
 
 
@@ -34572,8 +35239,136 @@ def merge_settings(cur, new):
 
 
 def pr_description(ctx, job, repo=None, links=None):
-    """A repository's pull request description (pr_body)."""
-    return pr_body(ctx, job, repo, links)
+    """A repository's pull request description: the short one (pr_short), or with pr.description "full" the whole text
+    (pr_body), which is kept in the job folder either way."""
+    return (pr_body if pr_is_full(ctx) else pr_short)(ctx, job, repo, links)
+
+
+def pr_is_full(ctx):
+    how = ctx.c("pr.description", None) or "short"
+    if how not in ("short", "full"):
+        raise FxError("pr.description in factory.json is %r: use \"short\" or \"full\"" % (how,), code=3)
+    return how == "full"
+
+
+def brief(text, width):
+    """A text on one line, at most about `width` long: cut after a sentence when one ends late enough, else at a word,
+    and never inside `code`, **bold** or a [link](...)."""
+    t = re.sub(r"\s+", " ", text or "").strip()
+    if len(t) <= width:
+        return t
+    cut = t[:width]
+    end = max(cut.rfind(x) for x in (". ", "; "))
+    cut = cut[:end + 1].rstrip(";") if end >= width // 2 else cut[:cut.rfind(" ")] if " " in cut else cut
+    if cut.count("`") % 2:
+        cut = cut[:cut.rfind("`")]
+    link = cut.rfind("[")
+    if link >= 0 and re.match(r"\[[^\]]*(\]\([^)]*)?$", cut[link:]):
+        cut = cut[:link]
+    cut = cut.rstrip(" ,;:(")
+    if cut.count("**") % 2:
+        cut = cut[:-2].rstrip() if cut.endswith("**") else cut + "**"
+    return cut if cut.endswith(".") else cut + "…"
+
+
+def brief_items(md, most, width):
+    """The first points of a list, each cut short, and how many more there are; a text without a list is one point."""
+    items = [m.group(1) for m in re.finditer(r"(?m)^(?:[-*]|\d+[.)])[ \t]+(.+)$", md or "")]
+    if not items:
+        return (["- " + brief(md, width)] if (md or "").strip() else [])
+    more = len(items) - most
+    return ["- " + brief(x, width) for x in items[:most]] + (["- …and %d more" % more] if more > 0 else [])
+
+
+def pr_short(ctx, job, repo=None, links=None):
+    """What a person needs before they open the diff: what it does, what to look at first, how the checks ended. The spec's
+    criteria, the approver's report and the notes stay in the job folder (pr-full.md)."""
+    jd = ctx.job_dir(job["id"])
+    spec, decision = read(os.path.join(jd, "spec.md"), "") or "", read(os.path.join(jd, "decision.md"), "") or ""
+    names = (list(links) if links else job_names(job, "change")) if is_whole_job(job) else []
+    several = repo is not None and len(names) > 1
+    e = job["repos"][repo] if repo is not None and is_whole_job(job) else job
+    parts = ["Jira: [%s](%s) %s" % (job["issue_key"], job["issue_url"], job.get("summary", "")) if job.get("issue_url")
+             else "Local task %s: %s" % (job["issue_key"], job.get("summary", "")), "",
+             "Into `%s`, built from `%s`." % (e.get("target_branch") or e.get("base_branch"), e.get("base_branch")), ""]
+    if job.get("needs_human"):
+        parts += ["> **Needs a human:** %s" % brief(job.get("handoff_reason"), 300), ""]
+    goal = brief(section(spec, "Goal"), 400)
+    if goal:
+        parts += [goal, ""]
+    if several:
+        parts += ["## Pull requests of this issue", "",
+                  "This issue changes %d repositories. Merge them in this order:" % len(names), ""]
+        for i, n in enumerate(names, 1):
+            parts.append("%d. %s: %s" % (i, n, "this pull request" if n == repo else (links or {}).get(n)
+                                         or pr_where(job["repos"][n])))
+        parts.append("")
+        mine = brief(repo_section(spec, repo), 400)
+        if mine:
+            parts += ["## This repository's part", "", mine, ""]
+    look = brief_items(section(decision, "For the human"), 5, 200)
+    if look:
+        parts += ["## Look at first", ""] + look + [""]
+    parts += ["## Checks", ""] + pr_checks_short(ctx, job, repo, several) + [""]
+    dvd = re.sub(r"^#\s.*\n+", "", (read(os.path.join(jd, DESIGN_VS_DS), "") or "").strip())
+    if dvd:  # a tester reads it here: what looks different from the design on purpose
+        keep, size = [], 0
+        for line in dvd.splitlines():
+            size += len(line) + 1
+            if size > 1200:
+                keep.append("\n…the rest is in the full text.")
+                break
+            keep.append(line)
+        parts += ["## Design and design system", "", "_The app follows what was decided here: not a bug._", ""] + keep + [""]
+    parts += ["_Generated by the software factory (Claude Code). A human reviews and merges. Full text (criteria, reviews, "
+              "notes): `jobs/%s/%s` in the factory repository's folder._" % (job["id"], pr_full_name(repo if several else None))]
+    return "\n".join(parts) + "\n"
+
+
+def pr_full_name(repo=None):
+    return "pr-full-%s.md" % repo if repo else "pr-full.md"
+
+
+def pr_checks_short(ctx, job, repo, several):
+    """The checks of a job, a line each, and only the lines that say something."""
+    rdir = os.path.join(ctx.job_dir(job["id"]), "round-%d" % job["round"])
+    head = ["Gate: %s (round %d of %d), risk %s" % (job.get("gate"), rounds_used(job), job["max_rounds"], job.get("risk"))]
+    if job.get("decision"):
+        head.append("approver: %s" % job["decision"])
+    if job.get("reviews"):
+        head.append("reviews: " + ", ".join("%s %s" % kv for kv in job["reviews"].items()))
+    rows = ["; ".join(head)]
+    rows += [x for x in (first_line(os.path.join(rdir, n)) for n in ("ui.md", "security.md")) if x]
+    left = []
+    for sk in (job.get("security_skipped") or []) + (job.get("skipped_checks") or []):
+        name = brief(str(sk).split(":")[0], 60)
+        if name not in left:
+            left.append(name)
+    if left:
+        rows.append("Not run, or not in full: %s" % ", ".join(left))
+    for fl in job.get("flaky") or []:
+        rows.append("Flaky: %s failed once and passed on a second run" % fl.get("script"))
+    if any(isinstance(sc, dict) and sc.get("kind") == "affected" and (not repo or n in ("-", repo))
+           for n, sc in (job.get("perm_scope") or {}).items()):
+        rows.append("Permission table: only the rows this change can reach")
+    rows += ["Not isolated: %s" % brief(x, 160) for x in job_isolation_notes(ctx, job)]
+    bl = (job.get("baselines") or {}) if not several or repo == pr_baselines_repo(ctx, job) else {}
+    if bl.get("changes_md"):
+        rows.append("Baselines changed: %s" % brief(next((x for x in bl["changes_md"] if re.search(r"\d+ changed", x)),
+                                                        "see the full text"), 160))
+    if bl.get("unrecorded"):
+        rows.append("Baseline files restored by the gate, as they were not recorded: %d" % len(bl["unrecorded"]))
+    for title, flags in (("Sensitive paths", job.get("flags")), ("Design system places", job.get("ds_flags"))):
+        if flags:
+            rows.append("%s: %s%s" % (title, ", ".join("`%s`" % brief(f.replace("`", "'"), 120) for f in flags[:5]),
+                                      " and %d more" % (len(flags) - 5) if len(flags) > 5 else ""))
+    logic = re.findall(r"(?m)^[-*]\s+`([^`]+\.md)`", read(os.path.join(ctx.job_dir(job["id"]), "logic-changes.md"), "") or "")
+    if logic:
+        rows.append("Project logic it updates once merged: %s%s" % (", ".join("`%s`" % x for x in logic[:6]),
+                                                                  " and %d more" % (len(logic) - 6) if len(logic) > 6 else ""))
+    if lane_words(job):
+        rows.append(brief(lane_words(job), 240))
+    return ["- " + x for x in rows]
 
 
 def repo_git_has(ctx, token):
@@ -35607,7 +36402,7 @@ def build_parser():
                    help="record what a finished agent used (instead of a separate fx usage), repeatable")
     s.set_defaults(fn=cmd_pick)
 
-    s = sub.add_parser("lessons", help="learn from reviews and the human's corrections; save approved lessons")
+    s = sub.add_parser("lessons", help="learn from reviews and the human's corrections; save lessons")
     s.add_argument("action", choices=["collect", "save", "update", "skip", "stats", "graduate"])
     s.add_argument("--jobs", help="comma-separated job ids to mark as harvested")
     s.set_defaults(fn=cmd_lessons)
@@ -35684,6 +36479,30 @@ def build_parser():
     s = sub.add_parser("audit-import", help="import a security audit's findings.json")
     s.add_argument("findings")
     s.set_defaults(fn=cmd_audit_import)
+    s = sub.add_parser("session", help="open a new chat session, on the person's yes: for tickets past the 3 "
+                       "jobs of this one, or for a review")
+    s.add_argument("action", choices=["open"])
+    s.add_argument("refs", nargs="*", help="the tickets, by key or Jira link, space or comma separated; none: an "
+                   "empty session")
+    s.add_argument("--review", action="store_true", help="a review instead of jobs: of the one ticket or merge request "
+                   "given, or none to choose there")
+    s.add_argument("--yes", action="store_true", help="the person said yes to this new session; without it nothing opens")
+    how = s.add_mutually_exclusive_group()
+    how.add_argument("--tab", action="store_true", help="an editor tab with the command filled in")
+    how.add_argument("--remote", action="store_true", help="in a terminal with Remote Control on: it starts at once and is "
+                     "answered from the phone or claude.ai/code (neither: sessions.open in factory.json, else a tab)")
+    s.add_argument("--best-of", type=int, default=0, help="passed on to the new session's command")
+    s.set_defaults(fn=cmd_session)
+    s = sub.add_parser("schedule", help="suggest which of your own open Jira tickets to do on which day")
+    s.add_argument("action", choices=["new", "check", "show", "next", "done"], help="new <time>: find the tickets, "
+                   "write the agent's prompt; check <id>: check what the agent proposed and save it; show: how far the "
+                   "saved one is; next: the tickets to run now; done <KEYS>: finished without a job here")
+    s.add_argument("arg", nargs="*", help="the time (3d, 5d, 1w, 2w: working days), the schedule's id, or the tickets")
+    s.add_argument("--from", dest="start", metavar="YYYY-MM-DD", help="the first day (default: today)")
+    s.add_argument("--per-day", type=int, help="at most this many tickets a day")
+    s.add_argument("--projects", metavar="A,B", help="only these Jira projects")
+    s.add_argument("--language", help="the language the person writes in, when factory.json names none")
+    s.set_defaults(fn=cmd_schedule)
     s = sub.add_parser("review", help="review a colleague's merge request against its Jira ticket")
     s.add_argument("action", choices=["list", "status", "start", "ctx", "scan", "result", "draft", "post", "close", "repos",
                                       "learn", "fit", "fit-result", "missed", "resume", "sandbox", "call", "exec", "ui",

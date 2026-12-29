@@ -48,9 +48,9 @@ on the machine between jobs.
 | 7 | Parallel reviews of the whole change: security (ASVS, verified by a second agent), code (tests vs spec, style), UX and UI with Playwright, and with 2 or more repositories the fit checker (do they work with each other?) | agents | `round-N/review-*.md` |
 | 8 | Changes requested → back to 5 (max 3 rounds) | | |
 | 9 | Approver: APPROVE or ESCALATE | agent | `decision.md` |
-| 10 | Ask you which branch the pull request goes into; sync with it, scan for secrets, push the branch, open the PR when `pr.create` is on (draft if incomplete), delete the clone | you + fx | `pr-body.md` (ready to paste into the PR) |
+| 10 | Ask you which branch the pull request goes into; sync with it, scan for secrets, push the branch, open the PR when `pr.create` is on (draft if incomplete), delete the clone | you + fx | `pr-body.md` (short, ready to paste into the PR), `pr-full.md` (everything) |
 | 11 | You review and merge, or send it back with `rework` | you | |
-| 12 | Learn: propose lessons and knowledge updates from what happened, for your approval | agents + you | `lessons.md`, `knowledge/` |
+| 12 | Learn: lessons, project logic and knowledge updates from what happened, applied by itself and committed; you are told what changed | agents | `lessons.md`, `knowledge/` |
 
 Jira is updated along the way (start status, comments, review status, PR
 link) through your own Jira connection or an API token. Local tasks skip Jira.
@@ -123,8 +123,27 @@ fx, with no server and nothing to set up.
 
 One session drives at most 3 jobs over its life: each job stays in its context, read again at
 every step, so a fourth makes every step of the others dearer too. Given more, the session runs
-what it has room for and prints the commands to paste into new sessions, 3 tickets each; the
-board shows every session's jobs on one page.
+what it has room for and, when its jobs are over, asks you whether to open a new session for the rest, which does the
+same. Nothing opens without your yes. The
+board shows every session's jobs on one page. You choose how each time (`sessions.open` in `factory.json` is
+the one suggested first):
+
+- `tab` (the default): a new Claude tab in VS Code with the command filled in. VS Code never sends it by itself: you press
+  Enter. Started from a terminal, a new Terminal window instead, which starts at once.
+- `remote`, or `--remote` in the command (`/auto-factory:code C2P3-1,C2P3-2,C2P3-3,C2P3-4 --remote`): a Terminal window with
+  Claude Code's [Remote Control](https://code.claude.com/docs/en/remote-control) on. It starts at once, and you follow it and answer from the
+  Claude app or claude.ai/code. The work still runs on this computer, which must stay awake. It needs a Claude
+  subscription login. macOS only.
+- `print`: only the command to paste, which is also the answer whenever nothing could be opened.
+
+The same question comes when you ask for a review (`/auto-factory:review`) in a session that already drives a job: the
+review can have a session of its own, so it does not carry the job's context, or run where you are. And after each
+job of a Jira ticket on GitLab (not a draft), you are asked whether a new session should review it, independent
+of the reviews inside the job. With `pr.create` off you open the merge request first, then say yes.
+
+You can also open one yourself at any time: `/auto-factory:code session C2P3-4,C2P3-5`, `/auto-factory:code session review
+C2P3-7`, or `/auto-factory:code session` for an empty one, each with `--remote` when you want it on your phone. As you typed
+it, it is not asked again.
 
 - **Ports.** Every clone that runs the project's stack (a job, a package, a candidate, a
   review's sandbox) gets its own block of `ports.step` ports, handed out for the whole
@@ -645,8 +664,8 @@ stay there, and one sent back to a dev has to return to it before the merge.
 A review is not a job: it has no build, gate or pull request. `/auto-factory:code status`
 still lists the open ones, and `resume <KEY>` picks one up, also in a new session. After a new commit, run it again: the next round looks first at what changed, and the
 requirement reviewer says which earlier findings were fixed and which are still open. At the
-end you are asked whether the review missed anything, and it proposes lessons from that: see
-**How it learns**. Nothing is saved without your approval.
+end you are asked whether the review missed anything, and it learns from that: see
+**How it learns**.
 
 You are asked one thing at a time. Chosen findings can open sub-tasks for the dev and for whoever owns
 the design or the Spec, instead of only a comment, each finding with its own number. Every ticket key is
@@ -1311,6 +1330,21 @@ stay `opus` there. To have them on Sonnet too, set both to `"sonnet"`, commit an
 - The VM's memory: one box per job at once (and per candidate or package). Its 6 GB held three small web
   jobs at once with room to spare (above); since 3.13 you choose it, from what fx measured (below).
 
+### Upgrading to 3.27.0: a schedule from your Jira tickets, learning that applies itself, the next session on your yes
+
+- `/auto-factory:code schedule 3d` (or `5d`, `1w`, `2w`) suggests which of the tickets assigned to you to do on which day
+  (**Commands**), saves it, and `schedule next` works through it, a few tickets at a time. Nothing to set up; `schedule` and `jira.projects` in `factory.json` are optional.
+- **Learning applies itself.** Lessons, the logic of merged jobs and knowledge updates are no longer put to you one by
+  one: the factory applies them, commits and pushes them in the factory repository, and says what changed
+  (**How it learns**). This holds for every factory at once; `"learning": {"apply": "ask"}` brings the questions back.
+- **Short merge request descriptions.** What changed, what to look at first and the checks, a line each, instead of the whole spec
+  and approver's report, which stay in the job folder (`pr-full.md`). `"pr": {"description": "full"}` brings the long one back.
+- **Short Jira comments.** The start of a job gives the goal and how many criteria there are, not all of them; a review gives
+  each finding in a line or two with what settles it, and which requirements failed or were not run. Follow-up tickets keep
+  every detail. `"jira": {"comments": "full"}` brings the long ones back.
+- **The next session, on your yes.** With more than 3 tickets, you are asked whether to open a new session for the rest when
+  this one's jobs are over, and the same for a review asked for in a session with a job, and after each finished job, for an independent review (GitLab). `/auto-factory:code session` opens one yourself: a VS Code tab with the command filled in, or with `--remote` one you follow on your phone (**Several jobs at once**).
+
 ### Upgrading to 3.26.1: the SEO reviewer's script for a page drawn by JavaScript
 
 - The SEO reviewer's instructions now show the script that saves a page's HTML after its JavaScript ran. Without
@@ -1882,7 +1916,7 @@ job the spec is compared with the logic: where the issue says something else,
 the factory comments on the issue and asks you whether it is a change of logic
 or a mistake in the issue. The builder stages the updated logic files with the
 code; they go into the pull request description and are applied to `logic/`
-once the pull request is merged, after your approval. Logic whose cited code
+once the pull request is merged. Logic whose cited code
 was changed outside the factory is refreshed like the knowledge.
 
 In every job the builder must read, before changing a file, the file itself,
@@ -1918,12 +1952,18 @@ on this machine.
 
 ```
 /auto-factory:code <jira link or key> [more]    run issues side by side (space or comma separated)
+/auto-factory:code A-1,A-2,A-3,A-4 --remote     the past 3 tickets: asks to open a session you follow on your phone
 /auto-factory:code task "<what to do>"          a job without Jira
 /auto-factory:code PROJ-123 --best-of 3         3 builders in parallel, a judge picks one
 /auto-factory:code audit                        deep security audit (Cloudflare security-audit skill)
 /auto-factory:code resume PROJ-123              continue a stopped job
 /auto-factory:code rework PROJ-123 "..."        send the PR back to the builder
 /auto-factory:code lessons                      learn now: lessons and knowledge updates
+/auto-factory:code schedule 1w                  which of your Jira tickets to do on which day (3d, 5d, 1w, 2w)
+/auto-factory:code schedule                     how far the saved schedule is
+/auto-factory:code schedule next                run its next tickets (at most 3)
+/auto-factory:code session A-4,A-5              open another session for these tickets (--remote: follow it on your phone)
+/auto-factory:code session review A-7           open another session for a review; with nothing after it, an empty one
 /auto-factory:code status                       all jobs
 /auto-factory:code capacity                     what the machine has, which steps run, which wait and why
 /auto-factory:code cleanup PROJ-123             delete a job's leftover clones (never unpushed work)
@@ -1934,6 +1974,25 @@ on this machine.
 
 An issue that needs several repositories is still one job (see **A project of several
 repositories**).
+
+`schedule <time>` reads the open tickets assigned to you in this factory's Jira project, never in your other projects,
+and suggests which to do on which working day. You give
+only the time. An agent checks each ticket: clear enough to build, blocked, already in a job or on a branch, the same as
+another. It puts what others wait for first, then due dates and priority, and keeps tickets that would change the same
+code on different days. You get a table per day with the reason and the questions to send for
+tickets that are not clear, and what does not fit. fx checks the proposal: every ticket found is in it, a
+blocked one comes on a later day than what blocks it, and no day has too many. It changes nothing in Jira and starts no job.
+How many a day comes from what this factory finished on a usual day; until it has finished enough jobs it is a guess
+of 2 and says so. 
+
+The schedule is saved in `jobs/_schedules/` (`current.md` to read; yours alone, not in git), and a new one replaces it. Type
+`schedule next` whenever you want to go on: it runs the next tickets, never one whose earlier ticket is not merged yet,
+and says what it waits for when none can start. `schedule` alone shows how far each ticket is, read from its job and
+pull request. A ticket done without the factory: `schedule done PROJ-123`.
+
+Settings in `factory.json`: `schedule.per_day`, `schedule.work_days` (Monday to Friday by default) and
+`jira.projects` (by default where this factory's jobs came from; with none yet, it asks once). `--per-day`, `--from` and `--projects` do the
+same for one run.
 
 `audit` runs Cloudflare's open-source
 [security-audit skill](https://github.com/cloudflare/security-audit-skill)
@@ -1956,8 +2015,8 @@ After each job (or once per run, or only on `/auto-factory:code lessons`: see
   push: the corrections a human had to make.
 
 Pull requests of earlier jobs are read again until they are merged or closed,
-so comments and edits made days later still count. From these it proposes new
-lessons, rewordings and removals; you choose what to keep. Every lesson gets an
+so comments and edits made days later still count. From these it writes new
+lessons, rewordings and removals. Every lesson gets an
 id (`L12`); reviewers cite it when a finding breaks a lesson, so a lesson that
 keeps being broken is flagged (reword it or turn it into a lint rule, semgrep
 rule or test), and one that names files or symbols the code no longer has is
@@ -1980,7 +2039,13 @@ commit each repository's knowledge describes (`knowledge/.ref` in a factory whos
 knowledge is still flat). When a repository's base branch has moved on in ways that matter
 (dependencies, lint configs, CI, schema, API, auth, environment, tests, UI), a
 librarian agent drafts updated knowledge files for it (`fx knowledge stale`, then
-`fx knowledge ctx --repo <name>`) and you approve each one.
+`fx knowledge ctx --repo <name>`).
+
+**It applies what it learns by itself** (`learning.apply: "auto"`, the default): lessons that rest on a human's
+correction or on a finding seen in two or more jobs, the logic of merged jobs, and the librarian's files. It makes one commit in
+the factory repository, pushes it and tells you what changed; `git revert <commit>` undoes it. It still asks before
+anything that removes or weakens a security, authorization or test rule, about a job merged only in part, a logic file
+that changed meanwhile, and a question the code does not answer. With `"ask"` you choose every change first.
 `/auto-factory:code rework` also brings in commits a human pushed to the PR branches before
 the builder starts.
 
@@ -2027,7 +2092,8 @@ plugins/auto-factory/skills/code/     SKILL.md (/auto-factory:code), fx, mobile.
                                       init.md, review.md, audit.md, install.md: the rules of those
                                       commands, read only when one runs, so a job does not carry them;
                                       jira-push.md, jira-fetch.md: what the small agents that update
-                                      Jira and read an issue without a token follow
+                                      Jira and read an issue without a token follow;
+                                      schedule.md: what the agent that suggests a schedule follows
                                       sandbox/fx-sandbox.yaml: the VM where merge requests run
 plugins/auto-factory/skills/review/   SKILL.md (/auto-factory:review): follows the rules of code/SKILL.md
                                       and code/review.md

@@ -382,7 +382,9 @@ class TwoRepoPrTest(PrCase):
         self.assertIn("## This repository's part\n\nAdd POST /api/reset.", last["be"])
         self.assertIn("## This repository's part\n\nAdd the reset form.", last["fe"])
         for n in ("be", "fe"):
-            self.assertIn('POST /api/reset takes {"email": string}', last[n])
+            self.assertNotIn('POST /api/reset takes {"email": string}', last[n], "the contract is in the full text")
+            self.assertIn('POST /api/reset takes {"email": string}', slurp(os.path.join(
+                self.factory, "jobs", self.job, "pr-full-%s.md" % n)))
             self.assertEqual(slurp(os.path.join(self.factory, "jobs", self.job, "pr-body-%s.md" % n)), last[n])
         edits = [c for c in self.gh_calls("edit") if os.path.basename(c["cwd"]) == "be"]
         self.assertEqual(len(edits), 1, "be's description gets fe's link once fe's pull request is open")

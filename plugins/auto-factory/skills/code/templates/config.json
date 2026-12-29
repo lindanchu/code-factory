@@ -374,6 +374,8 @@
     "_doc": "base_url is set from the first Jira link (or by /auto-factory:code init). transitions: status names to move the issue to when work starts and when the PR is open; empty = do not move it. review_changes and conflict are for /auto-factory:review: where a ticket goes back to a dev after findings or a merge conflict, once the reviewer agrees; empty = it keeps its status.",
     "mode": "auto",
     "base_url": "",
+    "_doc_projects": "The Jira projects /auto-factory:code schedule looks at, by key, like [\"ABC\"]. Never the person's other projects. Empty: where this factory's jobs came from, and asked when there are none.",
+    "projects": [],
     "transitions": {
       "start": "",
       "review": "",
@@ -381,12 +383,16 @@
       "conflict": ""
     },
     "comment": true,
+    "_doc_comments": "short: a comment says the point (the goal and how many criteria, each finding with what settles it), the detail stays in the job folder; follow-up tickets always have it all. full: everything in the comment.",
+    "comments": "short",
     "download_attachments": true,
     "max_attachment_mb": 5
   },
   "pr": {
     "_doc_create": "true: fx pr opens or updates the pull request with gh/glab after pushing. false: it only pushes the branch and a human opens the pull request; learning still reads its comments when gh/glab can find it.",
     "create": false,
+    "_doc_description": "short: what changed, what to look at first and the checks, a line each; the whole text is in the job folder (pr-full.md). full: the whole text in the pull request.",
+    "description": "short",
     "provider": null,
     "labels": [
       "factory"
@@ -394,6 +400,21 @@
     "needs_human_label": "factory:needs-human",
     "draft_when_incomplete": true,
     "_doc_provider": "github, gitlab or empty (fx guesses it from the URL); a repository's entry may have its own pr.provider. create and the rest are the project's."
+  },
+  "sessions": {
+    "_doc": "A session drives at most 3 jobs; for the rest you are asked whether to open a new one, never without your yes. open is the way suggested first. tab: a Claude tab in VS Code with the command filled in, you press Enter. remote: a terminal with Claude Code's Remote Control on, which starts at once and is answered from your phone or claude.ai/code. print: only the command to paste.",
+    "open": "tab"
+  },
+  "schedule": {
+    "_doc": "For /auto-factory:code schedule. work_days: the days people work, 1 (Monday) to 7 (Sunday). per_day: at most this many tickets a day; 0 = what this factory finished on a usual day, or 2 while it has too few finished jobs to tell.",
+    "work_days": [
+      1,
+      2,
+      3,
+      4,
+      5
+    ],
+    "per_day": 0
   },
   "_doc_language": "Language the factory uses to talk to people (questions, Jira comments). Empty = the language the user writes in.",
   "_doc_protected_paths": "Existing tests: a job may add tests but not modify or delete these. /auto-factory:code init fills it from the repo's test layout.",
@@ -403,7 +424,9 @@
   "_doc_jobs_store": "Optional: each job's folder in this project's storage, so a broken machine does not lose its specs, reviews, decisions and history, and another machine can carry on. Without this key jobs stay on this machine and nothing changes. Add {\"jobs_store\": {\"folder\": \"jobs\", \"auto\": true, \"include_audits\": false, \"include_reviews\": false, \"exclude\": [\"_audits/*/sandbox/\", \"**/node_modules/\", \"**/vendor/\", \"**/composer-cache/\"], \"max_file_mb\": 50}}. folder: its folder in the storage (default jobs). auto: push after fx pr and fx audit-import. include_audits: also push jobs/_audits, off by default because audit reports describe holes that are not fixed yet; /auto-factory:code init asks separately. exclude: paths under jobs/ to leave out, with a slash at the end for a folder, * inside one folder and ** across folders; _audits/*/sandbox/ is always left out. max_file_mb: larger files stay behind. Files found by gitleaks or holding a local secret stay behind too, and so do archives fx cannot read. fx jobs status, fx status, fx pr and fx doctor name all of these as held_back, and what exclude names is not among them. Objects are <prefix>/<folder>/sha256/<2 chars>/<hash> and <prefix>/<folder>/snapshots/<job>/<UTC>-<hash>.json, never overwritten or deleted by fx: do not set a lifecycle rule on sha256/ alone, or old snapshots break. See fx jobs push | status | list | pull.",
   "_doc_ui_paths": "Changing these adds the UX and UI reviewers. The project's default; /auto-factory:code init gives each repository its own (its real UI folders, none for a backend) in its entry in repos.",
   "learning": {
-    "_doc": "Self-learning. After each job (ask_after: job), at the end of a run of several issues (run), or only on /auto-factory:code lessons (never), the factory reads what it can learn from: its own reviewers' blocking findings, the human's rework notes, review comments on the pull request (gh/glab) and commits a human pushed to the PR branch after the factory's last push. It proposes lesson changes and knowledge updates; nothing is saved without the human's approval.",
+    "_doc": "Self-learning. After each job (ask_after: job), at the end of a run of several issues (run), or only on /auto-factory:code lessons (never), the factory reads what it can learn from: its own reviewers' blocking findings, the human's rework notes, review comments on the pull request (gh/glab) and commits a human pushed to the PR branch after the factory's last push. It writes lesson changes, the logic of merged jobs and knowledge updates.",
+    "_doc_apply": "auto: the factory applies what it learned by itself, commits it in this repository and says what changed (undo: git revert that commit); it still asks before weakening a security rule, about a job merged only in part, a conflict or an open question. ask: you choose each change first.",
+    "apply": "auto",
     "ask_after": "job",
     "sources": {
       "factory_reviews": true,

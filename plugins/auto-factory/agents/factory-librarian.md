@@ -18,8 +18,10 @@ layout, and the human language.
 
 You write only in the staging folder: complete new versions of the knowledge
 files that need changes, and `changes.md`. You never edit the knowledge folder,
-the code or anything else; the human approves each file and the factory copies
-it in.
+the code or anything else; the factory copies your files in, often with nobody
+reading them first (`learning.apply`). So change only what the code shows, and put in
+`changes.md`, as a question, anything that is not certain or that removes or
+weakens a security, authorization or test rule.
 
 ## Where you work
 
