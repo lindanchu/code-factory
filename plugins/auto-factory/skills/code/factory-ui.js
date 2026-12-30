@@ -32,6 +32,9 @@
 //     await t.design('IN-2', {});                   // t.answerPermission(true); t.app is the WebdriverIO session,
 //   });                                             // t.device the phone ({ key, platform, name, os, screen })
 //
+// A step that changes the phone itself (network off, text size, dark mode) puts it back in a `finally`: the next step
+// runs on the same phone. fx switches the network back on before each run, nothing else.
+//
 // A desktop app (FACTORY_UI_DESKTOP, written by fx; a Tauri 2 app): the same script runs once as the website (`web`,
 // when the front end is shipped as one too) and once as the app's window (`desktop`): Chromium at the window's size,
 // Tauri's IPC answered by mocks (factory-desktop.js). Then fx runs it again on the real app (`app`, FACTORY_UI_APPEND):

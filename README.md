@@ -1330,6 +1330,22 @@ stay `opus` there. To have them on Sonnet too, set both to `"sonnet"`, commit an
 - The VM's memory: one box per job at once (and per candidate or package). Its 6 GB held three small web
   jobs at once with room to spare (above); since 3.13 you choose it, from what fx measured (below).
 
+### Upgrading to 3.27.1: fixes from the notes on the skill
+
+- **A dependency of a toolchain that is only in a container.** `fx run --job <job> --install` runs the command in the
+  checks script's new `install` stage when the program is not on this machine (init.md, "Stages"). A script without
+  the stage stops the builder with `next: needs-install-stage`; `fx doctor` names a script that has a `run` stage and
+  no `install` one. **To do:** let `/auto-factory:code init` add the stage where a project needs it (#78).
+- **The permission table and an old selftest.** When a route the job does not touch differs, and the base branch's
+  results are older than the job's base, the gate sends no builder: it asks for `fx selftest` (`next: selftest`), then
+  runs again. Every new mismatch names the commit and date it was compared with (#88).
+- **Reading clones.** `fx code open --job <job>` gives each job a clone of its own; an open waits for another one and
+  keeps a whole clone that is there; one nobody closed goes after three days (#85, #86).
+- `fx logic check --job` also says what the gate's limits check would (#83). `fx ui` names a script that uses another
+  job's files (#87). A reused checks run names the log with the real output (#82). An Android phone a script left
+  offline is online again before the next run (#84). `fx knowledge check --stage` reads a split file named like its
+  repository, and reports a staged file it did not read (#89).
+
 ### Upgrading to 3.27.0: a schedule from your Jira tickets, learning that applies itself, the next session on your yes
 
 - `/auto-factory:code schedule 3d` (or `5d`, `1w`, `2w`) suggests which of the tickets assigned to you to do on which day

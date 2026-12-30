@@ -810,7 +810,36 @@ def settle_android(host, serial):
     for k in ANIMATIONS:
         _run([host.adb, "-s", serial, "shell", "settings", "put", "global", k, "0"], timeout=30)
     _run([host.adb, "-s", serial, "shell", "svc", "power", "stayon", "true"], timeout=30)
+    network_back(host, serial)
     repair_agent(host, serial)
+
+
+# How Android keeps a phone's radios: (setting, its value when the phone is online)
+RADIOS = (("airplane_mode_on", "0"), ("wifi_on", "1"), ("mobile_data", "1"))
+NETWORK_WAIT_SEC = 30
+
+
+def network_back(host, serial):
+    """The phone online again, before each script: one that switched the network off and then failed left it off, and
+    clearing the app's data does not bring it back, nor does a restart. Only what is off is switched on, then the phone
+    is given time to find its network. Returns True when it had to."""
+    def shell(*argv):
+        return (_run([host.adb, "-s", serial, "shell"] + list(argv), timeout=30).stdout or "").strip()
+    # a value that is neither 0 nor 1 (null, 2, an error) says nothing sure: left as it is
+    off = [k for k, on in RADIOS if shell("settings", "get", "global", k) == ("1" if on == "0" else "0")]
+    if not off:
+        return False
+    if "airplane_mode_on" in off:
+        shell("cmd", "connectivity", "airplane-mode", "disable")
+    # leaving airplane mode does not always bring back what was off by itself
+    shell("svc", "wifi", "enable")
+    shell("svc", "data", "enable")
+    t0 = time.time()
+    while time.time() - t0 < NETWORK_WAIT_SEC:
+        if re.search(r"Active default network: *\d+", shell("dumpsys", "connectivity")):
+            break
+        time.sleep(1)
+    return True
 
 
 UIA2 = ("io.appium.uiautomator2.server", "io.appium.uiautomator2.server.test")

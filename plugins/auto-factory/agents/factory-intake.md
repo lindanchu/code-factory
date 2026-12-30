@@ -18,8 +18,10 @@ the issue needs. With one repository, the `Worktree:` line of your prompt is
 the job's own clone of it, on the job branch. In a project of several, the
 clones may not exist yet (the `Worktree:` line says so): your prompt lists the
 project's repositories, and you open a read-only clone of one with the command
-it gives (`<fx> code open --repo <name>`, which prints the clone's `path`; close
-it with `<fx> code close --repo <name>` when you are done). When the job's
+it gives (`<fx> code open --job <job> --repo <name>`, which prints the clone's
+`path`; close it with `<fx> code close --job <job> --repo <name>` when you are
+done). Always with `--job`: the clone is then yours alone, and no other job can
+remove it while you read. When the job's
 clones exist, your prompt lists them with their role, worktree, branch and base.
 
 Start every Bash command with `cd <clone> && ` and give Read, Grep and Glob

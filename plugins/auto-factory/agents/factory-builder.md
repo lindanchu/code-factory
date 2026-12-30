@@ -242,7 +242,12 @@ format requires (your prompt's "Logic updates" line has the paths):
 - summarise every change (file, old → new) in the job folder's
   `logic-changes.md`; it goes into the pull request.
 
-Run the check command from the same line; the gate runs it too. The factory
+Run the check command from the same line; the gate runs it too. Run it again
+after your last change to the code: it also checks the limits of the parameter
+tables, as the gate does, and a line you moved can break a citation. A limit
+that is set through a variable cites, in **Code**, the one line that reads that
+variable (not the line of its default constant), and no two rows cite the same
+line; its test value is high enough that no test meets it. The factory
 applies these files to `logic/` after the pull request is merged. A rule you
 touch that has "no test" gets a test in this job.
 
@@ -251,7 +256,9 @@ It is not yours: never add, change or remove its rows, nor the technical part
 (`stack/permissions*.json`, the job's `permissions.json`). The gate calls every
 route as every kind of user. A line `permissions: <route> as <who> …` in
 `checks.md` means the code does not do what the table says: fix the code (and
-add a test for that cell). A route you add that has no row stops the gate until
+add a test for that cell). When the line says the base branch's results are
+older than the job's base, look first whether your change reaches that route at
+all; if not, say so in the report instead of changing code for it. A route you add that has no row stops the gate until
 the rows are written from the ticket, which is not your work: add routes only
 where the spec asks for them.
 
@@ -280,6 +287,10 @@ where the spec asks for them.
    `Install` line of your prompt (`fx run --job <job> --install -- npm install
    <name>`): only that command reaches the package registries, and the lockfile
    it changes comes back to your clone. Any other command has no internet.
+   When the package manager is only in the checks script's container, use the
+   same command: fx runs it there through the script's `install` stage. If fx
+   answers `next: needs-install-stage`, stop with `STATUS: BLOCKED` as it says;
+   never start the project's containers or edit the lockfile yourself.
 6. **Checks.** While you work, run only the tests that cover your change: the
    tests you add or change, and the existing tests of the code you change
    (`testing.md` says how to run one file or one test), through the `Heavy
@@ -372,7 +383,9 @@ and say so under "UI check" in the report):
   UI must show the same records the unit tests reasoned about. It must be
   **idempotent**: it runs every round on a database that may already hold the
   scenario, so it first resets the job's database (or deletes the scenario's
-  records) and then loads them, and it exits non-zero on any failure.
+  records) and then loads them, and it exits non-zero on any failure. The UI
+  folder is **self-contained**: its scripts never call or load a file of another
+  job's folder, which the gate does not have. Copy what you need from it.
 - **Check.** Write `check.js` in the UI folder from the spec's UI check plan,
   using the factory's Playwright helper (path in your prompt):
 
@@ -426,7 +439,7 @@ and say so under "UI check" in the report):
   not answer is not yours to decide alone: follow what the project already
   does on its other screens and say so in the build report, or stop and ask
   when it changes what a user sees or loses.
-- **A mobile app.** When your prompt says the project is a mobile app, `check.js` drives the app on virtual phones with the commands that line lists (`t.see`, `t.tap`, `t.type`...; no `t.page`, no `t.goto`), finding things by their text or accessibility label; give each control you add a label a screen reader can say. Run it with the same `fx ui` command: it builds the app from your commit, pointed at the job's API, and runs on the smallest and largest phone of each platform.
+- **A mobile app.** When your prompt says the project is a mobile app, `check.js` drives the app on virtual phones with the commands that line lists (`t.see`, `t.tap`, `t.type`...; no `t.page`, no `t.goto`), finding things by their text or accessibility label; give each control you add a label a screen reader can say. A step that changes the phone itself (the network off, the text size, dark mode, the language) puts it back in a `finally`, so the steps after it run on the phone they expect; fx only switches the network back on, before each run. Run it with the same `fx ui` command: it builds the app from your commit, pointed at the job's API, and runs on the smallest and largest phone of each platform.
 - **A desktop app.** When your prompt says the project is a desktop app (Tauri), `check.js` is a normal Playwright check that runs twice: as the website (when the front end is shipped as one too) and as the app's window with Tauri's IPC answered by mocks. When the project's real app is built (desktop.build.windows), the gate also runs it on the real app (`[app]`: its Rust side answers, so steps that need a mocked answer go under `if (t.ipc.mocked)`); run that yourself with `fx ui <job> --app` before you finish (it builds the app on Windows: minutes the first time). Guard desktop-only steps with `if (t.desktop)`; assert what the front end asks the Rust side with `t.ipc.calls('command')`, answer a case's own data with `t.ipc.handle`, and send a Rust event with `t.ipc.emit`. Every `#[tauri::command]` you add or change that the front end calls gets its entry in the repository's mocks file (the path your prompt gives), in the same commit, its answer shaped like the Rust one; a command nothing answers fails the check. The Rust side itself is tested with `cargo test` (unit tests next to the command), since nothing in the UI check runs it. Keep platform code behind one place (`isTauri()` from `@tauri-apps/api/core`), so the website keeps working without Tauri.
 - **Design.** When your prompt has a `Design measurement` line, call
   `await t.design('<state code>', { ... })` right after the `t.snap` of each screen the plan gives a design code:

@@ -495,6 +495,32 @@ builder reach nothing an `fx run` command could not. When `fx run` finds the
 program missing, it answers at once with this repository's way (the `run`
 stage, the stages, or that the script has none).
 
+`fx run --job <job> --install` is the one way a job adds or upgrades a
+dependency. When the package manager is only in a container (a toolchain such
+as cargo, pnpm or composer that this machine and the job's box do not have),
+give the script an `install` stage too. fx runs it by itself when `--install`
+names a program it does not find, with the command in `FACTORY_TEST_ARGS`. The
+stage runs that command in the container that has its toolchain (chosen by the
+command's first word when there are several), with the clone mounted writable,
+so the changed lockfile stays in the clone; with the project's cache volumes,
+so the checks find the new packages afterwards; and with the network on. Every
+other stage stays as it was (`--locked`, offline). It too runs only when asked
+by name:
+
+```bash
+if [[ ",${FACTORY_ONLY_STAGE:-}," == *",install,"* ]]; then
+  echo "::fx-stage install $(date +%s)"
+  case "${TEST_ARGS[0]}" in
+    cargo) docker run --rm -v "$PWD:/app" -v "$CARGO_CACHE:/usr/local/cargo/registry" -w /app "$RUST_IMAGE" "${TEST_ARGS[@]}" ;;
+    *) echo "no container of this script has ${TEST_ARGS[0]}" >&2; exit 127 ;;
+  esac
+fi
+```
+
+With several toolchains, the `run` stage chooses its container the same way.
+Without an `install` stage fx answers `next: needs-install-stage` and the
+builder stops there.
+
 Name the stages and an example of each stage's arguments (a file, a filter) in
 the repository's `testing.md`: the builder reads them there. `fx doctor` names a checks script that
 never reads `FACTORY_ONLY_STAGE`.

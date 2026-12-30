@@ -43,7 +43,8 @@ whole project:
   one repository `<work>/<job>`), deleted once all its branches are pushed. Reading
   the code for init, intake, an audit or a knowledge update uses a short-lived
   read-only clone per repository, `<work>/_read-<repo>` (`fx code open --repo <name>` /
-  `fx code close`; `--repo` may be left out in a project of one repository).
+  `fx code close`; `--repo` may be left out in a project of one repository; an agent of
+  a job adds `--job <job>`, so that jobs of one session never share a clone).
 - **The project's repositories** get nothing from the factory except the job
   branches `fx pr` pushes and the pull requests it opens.
 - **This machine's own folder** (`~/.config/code-factory/`): each project's keys
@@ -171,6 +172,15 @@ them to create a separate repository for the factory (for example
     problem, or the gate found routes of the job without a row. No job starts and no
     builder is sent: **/auto-factory:code permissions** (the rows of a job's own routes:
     its step "Rows of a job"). Never work around it.
+  - `next: selftest` (exit code 3, from the gate; the round does not count): the permission
+    table differs on a route this job does not touch, and the base branch's own results are
+    older than the job's base. Send no builder: run the `fx selftest` command the error
+    names, then the gate again. When the selftest itself fails, tell the user what it says.
+  - `next: needs-install-stage` (exit code 127, from `fx run --install`, in a report of a
+    BLOCKED builder): the job needs a dependency of a toolchain that is only in the checks
+    script's container. Tell the user, and offer to add an `install` stage to that script
+    (init.md, "Stages"; the script is the factory repository's: change it there, commit,
+    then `fx selftest`). Then the builder goes on.
   - `next: login` (exit code 3, from the gate, `fx selftest` or `fx login`; `kind` is
     `web` or `api`): **Scanner login.** The saved way to log in does not work, or the
     scanner lost its login during the scan, or most of a scan's answers were 401/403/429. It is
@@ -1739,7 +1749,7 @@ In `auto`:
    - a build report that says single tests could not be run (the runner is only
      in the checks script's container and the script has no stages) is no
      lesson: offer the user, in the same question, to add `::fx-stage`
-     markers and a `run` stage to that checks script as init.md, "Stages"
+     markers, a `run` and an `install` stage to that checks script as init.md, "Stages"
      says (the script is the factory repository's: change it there, then
      `fx selftest`).
    With `apply: auto`, go to step 3 with your own choice. With `ask`, ask with AskUserQuestion (`multiSelect: true`, at most 4 options per

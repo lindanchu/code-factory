@@ -496,7 +496,7 @@ def remove_stale_temp(work):
         m = re.match(r"^_tmp-(\d+)-", name)
         if m and int(m.group(1)) != os.getpid() and not pid_alive(int(m.group(1))):
             shutil.rmtree(os.path.join(work, name), ignore_errors=True)
-        elif re.match(r"^_read-[A-Za-z0-9]+$", name):  # a session's reading clone it never closed: gone after 3 days
+        elif re.match(r"^_read-[\w.-]+$", name):  # a session's reading clone it never closed: gone after 3 days
             try:
                 if time.time() - os.path.getmtime(os.path.join(work, name)) > 3 * 86400:
                     shutil.rmtree(os.path.join(work, name), ignore_errors=True)
@@ -1446,41 +1446,62 @@ def drop_clone(ctx, job, force=False):
     return "removed"
 
 
-def code_dir(ctx, repo=None):
-    """The clone a session reads a repository's code in: work/_read-<repo>. Each chat session has its own: two inits or
-    audits at once would otherwise clone over each other, and the first to close would delete what the other still
-    reads."""
+READ_CLONE_WAIT_SEC = 1800  # how long an open waits for another one of the same clone (clone_timeout_sec's default)
+
+
+def code_dir(ctx, repo=None, job=None):
+    """The clone a session reads a repository's code in: work/_read-<repo>. Each chat session has its own, and so has
+    each job (fx code open --job): two inits, audits or intakes at once would otherwise clone over each other, and the
+    first to close would delete what the other still reads."""
     sid = (session_me() or {}).get("session")
-    return os.path.join(ctx.work, "_read-%s%s" % (ctx.repo_name(repo),
-                                                 ("-" + re.sub(r"[^A-Za-z0-9]", "", sid)[:8]) if sid else ""))
+    return os.path.join(ctx.work, "_read-%s%s%s" % (
+        ctx.repo_name(repo), ("-" + re.sub(r"[^A-Za-z0-9]", "", sid)[:8]) if sid else "",
+        "-job-" + re.sub(r"[^A-Za-z0-9_-]", "-", job) if job else ""))
 
 
-def code_open(ctx, repo=None):
-    """A clone of a repository's base branch to read during init, intake or an audit; `fx code close` deletes it."""
+def code_open(ctx, repo=None, job=None):
+    """A clone of a repository's base branch to read during init, intake or an audit; `fx code close` deletes it. One
+    fx at a time makes or removes it: a second open waits for the first, and takes its clone while that is whole and
+    at the base branch's commit, so nothing is deleted under an agent that reads it."""
     name = ctx.repo_name(repo)
-    d = code_dir(ctx, name)
-    clone_project(ctx, d, repo=name)
+    d = code_dir(ctx, name, job)
     base = "%s/%s" % (REMOTE, ctx.rc(name, "base_branch", "main"))
-    if git(["rev-parse", "--verify", "-q", base], d, check=False).returncode == 0:
-        git(["checkout", "-q", "--detach", base], d)
+    with path_lock("read", d, wait=READ_CLONE_WAIT_SEC):
+        if os.path.isdir(os.path.join(d, ".git")):
+            at = git(["rev-parse", "HEAD"], d, check=False).stdout.strip()
+            try:
+                head = remote_heads(ctx.url(name))[0].get(ctx.rc(name, "base_branch", "main"))
+            except FxError:
+                head = None  # not reachable now: a new clone could not be made, and this one is whole
+            if at and head in (at, None) and not git(["status", "--porcelain"], d, check=False).stdout.strip():
+                os.utime(d)  # still in use: not a clone somebody forgot (remove_stale_temp)
+                return d
+        clone_project(ctx, d, repo=name)
+        if git(["rev-parse", "--verify", "-q", base], d, check=False).returncode == 0:
+            git(["checkout", "-q", "--detach", base], d)
     return d
+
+
+def code_close(ctx, repo=None, job=None):
+    """Delete a reading clone; True when there was one. Waits for an open that is making it."""
+    d = code_dir(ctx, repo, job)
+    with path_lock("read", d, wait=READ_CLONE_WAIT_SEC):
+        there = os.path.isdir(d)
+        shutil.rmtree(d, ignore_errors=True)
+    return d if there else None
 
 
 def cmd_code(ctx, a):
     repo = getattr(a, "repo_name", None)
+    job = ctx.load(a.job)["id"] if getattr(a, "job", None) else None
     if a.action == "open":
-        d = code_open(ctx, code_repo(ctx, repo))
-        out({"ok": True, "repo": ctx.repo_name(repo), "path": d,
-             "note": "read only; run `fx code close%s` when done" % (" --repo %s" % repo if repo else "")})
+        d = code_open(ctx, code_repo(ctx, repo), job)
+        out({"ok": True, "repo": ctx.repo_name(repo), "path": d, "note": "read only; run `fx code close%s%s` when done" % (
+            " --repo %s" % repo if repo else "", " --job %s" % job if job else "")})
     else:
         names = [ctx.repo_name(repo)] if repo else ctx.repo_names()
-        removed = []
-        for n in names:
-            d = code_dir(ctx, n)
-            if os.path.isdir(d):
-                removed.append(d)
-            shutil.rmtree(d, ignore_errors=True)
-        if not repo and os.path.isdir(os.path.join(ctx.work, "_read")):  # an older fx's read-only clone
+        removed = [d for d in (code_close(ctx, n, job) for n in names) if d]
+        if not repo and not job and os.path.isdir(os.path.join(ctx.work, "_read")):  # an older fx's read-only clone
             removed.append(os.path.join(ctx.work, "_read"))
             shutil.rmtree(os.path.join(ctx.work, "_read"), ignore_errors=True)
         out({"ok": True, "removed": removed[0] if len(removed) == 1 else removed or None})
@@ -2371,10 +2392,18 @@ def limits_gate(ctx, job, rn, rdir, place):
     if not base["ok"] and not job.get("limits_fix"):
         gate_void(ctx, job["id"], rn, rdir, place, "the app's limits stop every job until they can be set through the "
                   "environment:\n- %s" % "\n- ".join(limits_words(base)), next_step="limits")
+    return limits_own(ctx, job, base)
+
+
+def limits_own(ctx, job, base=None):
+    """What the job's own change does to the limits, in the gate's words: its staged logic over the factory's, against
+    the code in its clone, without what the factory's logic already gets wrong."""
+    if not logic_ready(ctx):
+        return []
     roots = job_code_roots(job)
     code = roots if isinstance(roots, dict) else {job.get("repo") or (ctx.repo_names() or ["app"])[0]: roots}
     own = limits_check(ctx, over=os.path.join(ctx.job_dir(job["id"]), "logic"), code=code)
-    known = set(limits_words(base))
+    known = set(limits_words(base or limits_check(ctx)))
     return ["limits: %s" % w for w in limits_words(own) if w not in known and not w.startswith("the limits of the app")]
 
 
@@ -4020,7 +4049,8 @@ def cmd_ctx(ctx, a):
     ]
     if len(ctx.repos) > 1 and agent == "intake":
         lines.append("Repositories of the project (write a line REPOS: <names> with the ones this issue needs; read one "
-                     "with `%s code open --repo <name>`): %s" % (FX_CMD, "; ".join(
+                     "with `%s code open --job %s --repo <name>`, and close it with `code close` and the same options): %s" % (
+                         FX_CMD, job["id"], "; ".join(
                          "%s (%s, base %s)" % (r["name"], r.get("url"), ctx.rc(r["name"], "base_branch", "main"))
                          for r in ctx.repos)))
     if len(changed) > 1:
@@ -5095,6 +5125,10 @@ def gate_void(ctx, job_id, rn, rdir, place, why, also=None, next_step=None):
     n = before.get("count", 0) + 1 if before.get("round") == rn else 1
     first = why.splitlines()[0][:300]
     job["void"] = {"round": rn, "count": n, "why": first, "at": now()}
+    was, moved = os.path.basename(rdir) + "/", os.path.basename(aside) + "/"
+    for r in job.get("checks_runs") or []:  # the log of a run this round made went with its folder
+        if isinstance(r, dict) and r.get("round") == rn and str(r.get("log") or "").startswith(was):
+            r["log"] = moved + r["log"][len(was):]
     if also:
         also(job)
     ctx.save(job, "round %d did not count: %s" % (rn, first))
@@ -7387,13 +7421,37 @@ def checks_look(ctx, job, who=None, cand=None, again=False):
     return look
 
 
+CHECKS_REUSED = "was not run again: it already passed on this commit"  # how a log that only names another one reads
+
+
+def checks_log(jd, rec):
+    """The file with a kept run's real output, relative to the job's folder: where the run wrote it, or, when that
+    round was put aside since (gate_void), in the round's folder of then. A file that only names another log is never
+    the answer. Without one, what the run says."""
+    rel = rec.get("log") or "?"
+
+    def real(path):
+        text = read(path)
+        return text is not None and CHECKS_REUSED not in text[:1000]
+    if real(os.path.join(jd, rel)):
+        return rel
+    m = re.match(r"(round-\d+)(?:-void-\d+)?/(.+)$", rel)
+    if not m:
+        return rel
+    found = [f for f in glob.glob(os.path.join(glob.escape(jd), m.group(1) + "-void-*", m.group(2))) if real(f)]
+    if not found:
+        return rel
+    end = iso_ts(rec.get("at")) or 0
+    return os.path.relpath(min(found, key=lambda f: abs(os.path.getmtime(f) - end)), jd)  # written as the run ended
+
+
 def checks_reused(ctx, job, look, log_path=None):
     """The answer when a kept pass stands for the run: what it was, in a line for the step's own files."""
-    rec = look["hit"]
     jd = ctx.job_dir(job_real_id(job))
-    text = ("%s was not run again: it already passed on this commit %s with the same checks script, settings and "
-            "files (%s). Its log: %s" % (os.path.relpath(checks_script(ctx, job), settings_root(ctx)), look["head"][:12],
-                                         checks_words(rec), os.path.join(jd, rec.get("log") or "?")))
+    rec = dict(look["hit"], log=checks_log(jd, look["hit"]))
+    text = "%s %s %s with the same checks script, settings and files (%s). Its log: %s" % (
+        os.path.relpath(checks_script(ctx, job), settings_root(ctx)), CHECKS_REUSED, look["head"][:12],
+        checks_words(rec), os.path.join(jd, rec["log"]))
     if log_path:
         write_atomic(log_path, text + "\n")
     return dict(rec, ok=True, reused=True, output="", timed_out=False, outside=None, note=text, problem=None)
@@ -12512,6 +12570,31 @@ def openapi_of_routes(routes, tech=None):
             "paths": paths}, n
 
 
+def perm_baseline_age(rctx, view):
+    """The base branch's permission results against the base this job was made from: {commit, at, behind, words}.
+    behind: how many commits the base had moved on since, 0 when none of them can change what a route answers (only
+    documents, tests, images), None when git cannot tell."""
+    b = baseline_of(rctx)
+    commit, at = b.get("commit"), str((b.get("permissions") or {}).get("at") or b.get("at") or "")[:10]
+    res = {"commit": commit, "at": at, "behind": None}
+    wt, ref = view.get("worktree"), view.get("base_ref")
+    if commit and wt and ref and os.path.isdir(wt):
+        mb = git(["merge-base", ref, "HEAD"], wt, check=False)
+        if mb.returncode == 0 and \
+                git(["merge-base", "--is-ancestor", commit, mb.stdout.strip()], wt, check=False).returncode == 0:
+            span = "%s..%s" % (commit, mb.stdout.strip())
+            n = git(["rev-list", "--count", span], wt, check=False)
+            files = git(["diff", "--name-only", span], wt, check=False)
+            if n.returncode == 0 and files.returncode == 0:
+                code = [f for f in files.stdout.splitlines() if not perm_ignored(f)]
+                res["behind"] = int(n.stdout.strip() or 0) if code else 0
+    res["words"] = "compared with the base branch's results of %s (commit %s)%s" % (
+        at or "an unknown date", (commit or "unknown")[:10],
+        ", %d commit(s) older than this job's base: this may be the base branch's failure, not the job's"
+        % res["behind"] if res["behind"] else "")
+    return res
+
+
 def permissions_gate(ctx, job, view, rctx, url, rdir, suffix=""):
     """The gate's run of the table on the job's app. A mismatch, a route without a row or a row without a route that
     the base branch has too is the base's (fx selftest ran the table there): it stops no job but one that touches that
@@ -12556,11 +12639,16 @@ def permissions_gate(ctx, job, view, rctx, url, rdir, suffix=""):
     job.setdefault("perm_scope", {})[suffix.lstrip("-") or "-"] = {k: sc.get(k) for k in ("kind", "why", "rows", "of")}
     base_bad = {perm_cell_key(c) for c in base.get("mismatches") or []}
     touched = perm_touched(view, staged["rows"], perm_tables(rctx)["rows"], res["routes"])
-    out_ = {"problems": [], "void": [], "notes": [], "base": []}
+    out_ = {"problems": [], "void": [], "notes": [], "base": [], "stale": []}
+    new = [c for c in res["mismatches"] if perm_cell_key(c) not in base_bad]
+    age = perm_baseline_age(rctx, view) if new else None
     for c in res["mismatches"]:
         line = "%s as %s (%s data): the table says %s, it %s" % (c["route"], c["who"], c["data"], c["want"], c["why"])
         if perm_cell_key(c) not in base_bad:
-            out_["problems"].append("permissions: " + line)
+            # New since results older than the job's base, on a route the job does not touch: whose it is, only a run
+            # on today's base can say (perm_gate_take).
+            old = age["behind"] and not touched(c["route"])
+            out_["stale" if old else "problems"].append("permissions: %s; %s" % (line, age["words"]))
         elif touched(c["route"]):
             out_["void"].append("%s is already wrong on the base branch and this job touches it: it waits for the fix "
                                 "(fx permissions tasks)" % line)
@@ -12599,10 +12687,19 @@ def perm_gate_take(ctx, job, rn, rdir, place, outs):
     if void:
         gate_void(ctx, job["id"], rn, rdir, place, "the permission table cannot judge this round:\n- " +
                   "\n- ".join(void), next_step="permissions")
+    problems = [p for o in outs.values() if o for p in o.get("problems") or []]
+    stale = [p for o in outs.values() if o for p in o.get("stale") or []]
+    if stale and not problems:  # a builder would look for the cause in code that may have none
+        names = sorted(n for n, o in outs.items() if o and o.get("stale") and n)
+        gate_void(ctx, job["id"], rn, rdir, place, "the permission table differs on routes this job does not touch, and "
+                  "the base branch's own results are older than the job's base, so nobody can say yet whose it is:\n- %s\n"
+                  "Run `fx selftest%s`, then the gate again: what the base branch has too stops no job, the rest goes to "
+                  "the builder" % ("\n- ".join(stale), "".join(" --repo %s" % n for n in names)),
+                  next_step="selftest")
     for o in outs.values():
         if o and o.get("skipped") and o["skipped"] not in job["skipped_checks"]:
             job["skipped_checks"].append(o["skipped"])
-    return [p for o in outs.values() if o for p in o.get("problems") or []]
+    return problems + stale
 
 
 def perm_gate_md(outs):
@@ -13164,10 +13261,13 @@ def cmd_logic(ctx, a):
             sdir, names = staged_logic(ctx, job)
             if not names:  # nothing staged: what the gate's logic step says then, without reading the project
                 planned = logic_ready(ctx) and logic_changes_planned(ctx, job)
-                out({"ok": True, "clean": not planned, "problems": [
+                here = job_code_roots(job)
+                here = list(here.values()) if isinstance(here, dict) else [here]
+                lim = limits_own(ctx, job) if here and all(os.path.isdir(d or "") for d in here) else []
+                out({"ok": True, "clean": not planned and not lim, "problems": ([
                     "the spec lists logic changes but no updated logic file was staged in the job folder's logic/"]
-                    if planned else [], "files": 0, "citations_checked": 0, "excerpts_checked": 0,
-                    "next": "stage the updated logic files in the job folder's logic/, then check again" if planned
+                    if planned else []) + lim, "files": 0, "citations_checked": 0, "excerpts_checked": 0,
+                    "next": "stage the updated logic files in the job folder's logic/, then check again" if planned or lim
                     else "nothing to check: the job stages no logic file"})
                 return
             roots = job_code_roots(job)
@@ -13176,6 +13276,7 @@ def cmd_logic(ctx, a):
             if not all(os.path.isdir(d or "") for d in (roots.values() if isinstance(roots, dict) else [roots])):
                 raise FxError("the job's clone is gone; nothing to check against", code=3)
             res = logic_check(ctx, sdir, roots, only=names, check_index=False)
+            res["problems"] = res["problems"] + limits_own(ctx, job)  # the gate fails the round on them too
         else:
             res = logic_check(ctx, logic_dir(ctx), knowledge_codes(ctx))
         clean = not res["problems"]
@@ -13352,8 +13453,11 @@ def cmd_knowledge(ctx, a):
             snap = knowledge_snapshot(ctx, meta)
             codes = {srepo: snap} if snap and os.path.isdir(snap) else {srepo: knowledge_code(ctx, srepo)}
             arch = staged_arch(ctx, stage, srepo)
-            res = knowledge_check_all(ctx, codes, kd=stage, only=staged_knowledge(ctx, stage, srepo),
-                                      arch_texts={srepo: arch})
+            names = staged_knowledge(ctx, stage, srepo)
+            res = knowledge_check_all(ctx, codes, kd=stage, only=names, arch_texts={srepo: arch})
+            res["problems"] += ["%s: not checked: it is no knowledge file fx knows at this place (a shared file at the "
+                                "top, %s's own under %s/, a part in the folder of its split file)" % (f, srepo, srepo)
+                                for f in staged_unread(stage, names)]
             lnames = md_files(os.path.join(stage, "logic"), recursive=True)
             if lnames:
                 lres = logic_check(ctx, os.path.join(stage, "logic"), codes, only=lnames, check_index=False)
@@ -16495,6 +16599,10 @@ def cmd_session(ctx, a):
 PACKAGE_TESTS_NOT_RUN = (". This is not a reason to stop: finish the package and end your report with STATUS: READY, "
                          "with \"tests not run\" and why in it (STATUS: BLOCKED is for what a human must fix)")
 RUN_STAGE = "run"  # a checks script's stage that runs FACTORY_TEST_ARGS as a command in its own container (init.md, Stages)
+# A checks script's stage that runs FACTORY_TEST_ARGS as an install command in the container that has its toolchain,
+# with the network and the project's cache volumes (init.md, Stages): where fx run --install goes when the program is not
+# where it would run.
+INSTALL_STAGE = "install"
 RUN_PROBE = ("fx-run-found", "fx-run-missing")
 SCRIPT_STAGE_RE = re.compile(r"::fx-stage[ \t]+([A-Za-z0-9_.:/-]{1,60})")
 
@@ -16563,16 +16671,10 @@ def script_stages(text):
     return seen
 
 
-def run_missing_refusal(ctx, job, a, cmd, box, missing=None):
-    """fx run's answer, before any waiting, when the program is not where the command would run: which supported way
-    runs it for this repository (the one --repo names, or a package's). missing: the program that is not there, when
-    it is not the command's own (the interpreter a script starts)."""
-    prog, where = missing if isinstance(missing, str) else cmd[0], "the job's box" if box else "this machine"
-    head = "%s%s is not found in %s, where this command would run: nothing was run, and it did not wait for room" % (
-        prog, " (which %s starts)" % cmd[0] if prog != cmd[0] else "", where)
-    if not job:
-        return FxError(head, code=127, extra={"next": "fix the command"})
-    text, repo = "", None
+def run_script_of(ctx, job, a):
+    """The checks script of the repository an fx run command is of: (its text, the --repo fx checks needs for it or
+    None, its path, its path in the factory). The text is empty when it cannot be read."""
+    repo = None
     try:
         rctx, view = ctx, job
         if a.wp:
@@ -16585,16 +16687,34 @@ def run_missing_refusal(ctx, job, a, cmd, box, missing=None):
             if repo:
                 rctx, view = repo_ctx(ctx, repo), dict(job, repo=repo)
         script = checks_script(rctx, view)
-        text = read(script, "") or ""
-        rel = os.path.relpath(script, settings_root(rctx))
+        return read(script, "") or "", repo, script, os.path.relpath(script, settings_root(rctx))
     except Exception:  # noqa: BLE001
-        rel = "the checks script"
+        return "", repo, None, "the checks script"
+
+
+def run_missing_refusal(ctx, job, a, cmd, box, missing=None):
+    """fx run's answer, before any waiting, when the program is not where the command would run: which supported way
+    runs it for this repository (the one --repo names, or a package's). missing: the program that is not there, when
+    it is not the command's own (the interpreter a script starts)."""
+    prog, where = missing if isinstance(missing, str) else cmd[0], "the job's box" if box else "this machine"
+    head = "%s%s is not found in %s, where this command would run: nothing was run, and it did not wait for room" % (
+        prog, " (which %s starts)" % cmd[0] if prog != cmd[0] else "", where)
+    if not job:
+        return FxError(head, code=127, extra={"next": "fix the command"})
+    text, repo, script, rel = run_script_of(ctx, job, a)
     flags = "%s%s%s" % (" --wp %s" % shlex.quote(a.wp) if a.wp else "",
                         " --candidate %d" % a.candidate if a.candidate else "",
                         " --repo %s" % shlex.quote(repo) if repo else "")
     base = "%s checks %s%s" % (FX_CMD, shlex.quote(job["id"]), flags)
     stages = script_stages(text)
     extra = {"missing": prog, "checks_script": rel, "stages": stages}
+    if getattr(a, "install", False):  # its other stages have no network: none of them installs anything
+        return FxError("%s. %s has no `%s` stage, so no supported way adds a dependency of this toolchain. Do not start "
+                       "the project's containers yourself and do not write the lockfile by hand: end your report with "
+                       "STATUS: BLOCKED, with the dependency, why it is needed and this command (%s). A person lets "
+                       "/auto-factory:code init add the stage to the script (init.md, \"Stages\"); then this same command "
+                       "works" % (head, rel, INSTALL_STAGE, shlex.join(cmd)),
+                       code=127, extra=dict(extra, next="needs-install-stage"))
     if ONLY_STAGE_VAR in text and RUN_STAGE in stages:
         then = "%s --only %s -- %s" % (base, RUN_STAGE, shlex.join(cmd))
         return FxError("%s. %s runs any command of the project in its own container (its `%s` stage): `%s`" % (
@@ -16670,7 +16790,13 @@ def cmd_run(ctx, a):
     box = job_box_of(ctx, who, setup=not getattr(a, "install", False)) if job else None
     missing = run_program_missing(box, cmd[0], cwd, env, ctx)
     if missing:  # before the line: no wait for a command that cannot start
-        raise run_missing_refusal(ctx, job, a, cmd, box, missing)
+        text, _, script, rel = run_script_of(ctx, job, a) if job and getattr(a, "install", False) else ("", None, None, "")
+        if ONLY_STAGE_VAR not in text or INSTALL_STAGE not in script_stages(text):
+            raise run_missing_refusal(ctx, job, a, cmd, box, missing)
+        hint("fx run: %s is not here; its install runs in the container of %s (its `%s` stage)" % (
+            cmd[0], rel, INSTALL_STAGE))
+        env = dict(env, FACTORY_TEST_ARGS=shlex.join(cmd), **{ONLY_STAGE_VAR: INSTALL_STAGE})
+        cmd = ["bash", script]
     name = None if job else (a.name or os.path.basename(cmd[0]))
     with ledger_lock():
         st = ledger_load()
@@ -20681,6 +20807,11 @@ def cmd_ui(ctx, a):
     out_dir = os.path.abspath(a.out or os.path.join(uidir, "last-run-%s" % a.wp if getattr(a, "wp", None)
                                                     else "last-run"))
     seed = os.path.join(uidir, "seed.sh")
+    foreign = ui_foreign_files(ctx, job, uidir)
+    if foreign:  # said before the app starts: it would pass here and cost a round at the gate
+        out({"ok": True, "job": a.job, "pass": False, "skipped": None, "blocking": foreign, "notes": [], "shots": [],
+             "report": None})
+        return
     if a.seed and os.path.exists(seed):
         app_start(ctx, job)  # seed.sh talks to the apps, as in the gate: started first, then reused by the check
         if not run_seed(ctx, job, seed, out_dir):
@@ -20713,6 +20844,30 @@ def design_summary(rep_):
                                                    " (%s)" % x["result"] if x.get("result") != "differs" else "")
                      for x in r["rows"]][:10]}
         for r in design_style_results(rep_) if r["part"]]
+
+
+UI_SCRIPT_EXTS = (".sh", ".js", ".mjs", ".cjs", ".ts")
+
+
+def ui_foreign_files(ctx, job, uidir):
+    """Lines of the UI folder's scripts that use a file of another job's folder. The gate runs them against a copy of
+    the factory repository without jobs/, and that folder can go at any time: what a script needs is in its own folder,
+    the clone or the factory's stack/. Comments do not count."""
+    mine = {job.get("id"), job_real_id(job), os.path.basename(ctx.job_dir(job_real_id(job)))}
+    others = [n for n in (sorted(os.listdir(ctx.jobs)) if os.path.isdir(ctx.jobs) else [])
+              if n not in mine and not n.startswith((".", "_")) and os.path.isdir(os.path.join(ctx.jobs, n))]
+    if not others or not os.path.isdir(uidir):
+        return []
+    name = "(?:%s)" % "|".join(re.escape(n) for n in others)
+    use = re.compile(r"(?:\bjobs/|\.\./)%s/|(?<![\w.-])%s/ui(?:-c\d+)?/" % (name, name))
+    found = []
+    for f in sorted(os.listdir(uidir)):
+        if f.endswith(UI_SCRIPT_EXTS):
+            for k, line in enumerate((read(os.path.join(uidir, f), "") or "").splitlines(), 1):
+                if use.search(line) and not line.lstrip().startswith(("#", "//", "*", "/*")):
+                    found.append("%s:%d uses a file of another job (%s): the gate does not have it. Copy what it needs "
+                                 "into this UI folder" % (f, k, line.strip()[:120]))
+    return found
 
 
 def run_seed(ctx, job, seed, out_dir):
@@ -24431,12 +24586,18 @@ def doctor_checks(ctx, issue=None, session=True, live=False):
         script_ = checks_script(rctx, None, n) if n or ctx.old_form else None
         if script_ and os.path.isfile(script_):
             honours = ONLY_STAGE_VAR in (read(script_, "") or "")
+            stages_ = script_stages(read(script_, "") or "")
             add("single stages of the checks script%s (advice)" % of, True,
                 "a builder runs one test with the script's own setup: fx checks <job> --only <stage> -- <test arguments>"
                 if honours else "%s never reads %s: a builder cannot run one test with the script's containers and "
                 "database (fx checks --only), nor any command when the toolchain is only in them; init adds stages "
                 "(init.md, Stages)" % (
                     os.path.relpath(script_, settings_root(ctx)), ONLY_STAGE_VAR))
+            if honours and RUN_STAGE in stages_ and INSTALL_STAGE not in stages_:
+                add("installs in the checks script's container%s (advice)" % of, True,
+                    "%s has a `%s` stage and no `%s` stage: a job cannot add a dependency of a toolchain that is only in "
+                    "its container (fx run --install); init adds the stage (init.md, Stages)" % (
+                        os.path.relpath(script_, settings_root(ctx)), RUN_STAGE, INSTALL_STAGE))
     gv = re.search(r"(\d+)\.(\d+)", run(["git", "--version"]).stdout or "")
     gver = (int(gv.group(1)), int(gv.group(2))) if gv else (0, 0)
     add("git >= 2.38", gver >= (2, 38), "%d.%d (the approver's merge-tree needs 2.38)" % gver)
@@ -35949,10 +36110,18 @@ def staged_parts(ctx, stage, prefix):
     found = []
     for name in sorted(os.listdir(d)) if os.path.isdir(d) else []:
         sub = os.path.join(d, name)
-        if os.path.isdir(sub) and name not in ctx.repo_names() and name != "logic" and (
+        # a repository's name is that repository's folder only at the top; inside one (api/api/) it is a split file
+        if os.path.isdir(sub) and (prefix or name not in ctx.repo_names()) and name != "logic" and (
                 is_parts_dir(os.path.join(knowledge_dir(ctx), prefix, name)) or is_parts_dir(sub)):
             found += ["%s%s/%s" % (prefix, name, n) for n in md_files(sub, recursive=True)]
     return found
+
+
+def staged_unread(stage, names):
+    """The .md files of a staging folder that a check of these names did not read: a check must not call them clean."""
+    known = set(names) | {"changes.md"}
+    return [f for f in md_files(stage, recursive=True)
+            if f not in known and f.split("/")[0] != "logic" and not any(x.startswith(".") for x in f.split("/"))]
 
 
 def staged_arch(ctx, stage, srepo):
@@ -36623,6 +36792,7 @@ def build_parser():
     s = sub.add_parser("code", help="open or close a read-only clone of a repository (init, intake, audit)")
     s.add_argument("action", choices=["open", "close"])
     s.add_argument("--repo", dest="repo_name", metavar="NAME", help="the repository (may be left out with one)")
+    s.add_argument("--job", help="this job's own clone: jobs of one session never share one")
     s.set_defaults(fn=cmd_code)
     s = sub.add_parser("where", help="paths: factory repository, work folder, jobs, knowledge, repositories, this "
                        "machine's keys folder")
