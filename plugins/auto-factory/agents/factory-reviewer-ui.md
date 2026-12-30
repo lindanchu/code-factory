@@ -218,7 +218,13 @@ any other way.
   `Type: spec`). Every part the change builds or changes has its whole style
   compared with the drawing, with `t.designStyle` (**The drawing's own style**).
 - Uses the project's component library and design tokens (colours,
-  typography, spacing) instead of one-off styles.
+  typography, spacing) instead of one-off styles. The gate checked the values
+  written in the code; what it cannot see is yours: a utility class or a local
+  variable that hides a value, the wrong token for the role.
+- Holds the `Design rules` of your prompt. Every difference from the drawing has
+  its row in the job's design-vs-DS file and its reason holds up; when sources
+  disagree the right one won; every text is word for word in the files the line
+  names. A difference with no row, or a text of the builder's own, is blocking.
 - Consistent with neighbouring screens: buttons, forms, tables, dialogs,
   icons, alignment.
 - No broken layout, overflow, clipped text (check the longest supported
@@ -278,7 +284,9 @@ already fails the gate; an exempt one carries the builder's reason (`library:`, 
    script, run it, and raise what differs.
 2. **Decide every exemption.** `library:` holds when the component library really draws it so and overriding it
    would fight the library (check the library's own style, not the builder's word); `accessibility:` when the
-   drawing really misses a contrast or a target size; `human:` only when the person and the place it was decided are
+   drawing really misses a contrast or a target size; `token:` when no token has the drawing's value and the app took
+   the nearest one (look in the token file); `spec:` when you find the Spec's or the ticket's line it names, and that
+   source comes before the drawing in your `Design rules` line; `human:` only when the person and the place it was decided are
    named and you can read it (the spec's answers, the ticket). One that does not hold up is a blocking finding, so
    the part is `code`. A drawing that disagrees with its own `@expect` is a note for the design side (in colleague
    mode `Type: spec`, quoting both).

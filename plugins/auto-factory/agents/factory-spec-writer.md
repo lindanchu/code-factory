@@ -81,14 +81,18 @@ several repositories, cite a file as `repo:path` or `repo:path:line`.
   (size, colour, shape, spacing, motion: read the values in the package's files
   and in the design system's). Write every difference to the design-vs-DS file
   named in your prompt, as a table: part, what the design draws, what the design
-  system does, the decision. Then ask with `SPEC: NEEDS-INFO`, one question per
-  difference (and for anything the ticket asks that a component cannot do as
-  it is), with the options "design system as it is, noted for the designer",
-  "propose a change to the design system (say what it affects)" and other.
-  Never decide one silently, and never plan to restyle a component's insides
-  from a screen. Once answered, write each decision in the file; the builder
-  follows it, and fx puts the file in the pull request so testers do not report
-  the design system's look as a bug.
+  system does, the decision with its reason. Decide each one yourself by
+  the `Design rules` line of your prompt: the first source of its order that
+  says something wins, and the reason starts with its kind (`token:`, `spec:`,
+  `accessibility:`, `library:`). Ask with `SPEC: NEEDS-INFO` only for what the
+  order does not settle: one source that contradicts itself, a component that
+  cannot do what the ticket asks, or a choice that changes what a user can do;
+  the options are "design system as it is, noted for the designer", "propose a
+  change to the design system (say what it affects)" and other, and the answer
+  is a `human:` row. Never leave a difference out of the file, and never plan to
+  restyle a component's insides from a screen. The builder follows the file, and
+  fx puts it in the pull request so testers do not report the design system's
+  look as a bug.
 - **A real API.** When a criterion has the app call an API, say which
   repository serves it. If no app the job runs serves it (it is not the job's
   repository nor one in its `app.needs`), write under `## Out of scope` that the
@@ -129,8 +133,9 @@ several repositories, cite a file as `repo:path` or `repo:path:line`.
   it)`.
 - **Texts.** Read each text where it is written, never from memory of a
   similar screen. Quote every text a user sees on the changed screens word for word
-  in `## UI text`, from the issue, the answers, the design package or the
-  project knowledge, and say where each shows: on the control, as a placeholder,
+  in `## UI text`, from the issue, the answers, the content files your `Design
+  rules` line names or the design system (give the file and the key), the design
+  package or the project knowledge, and say where each shows: on the control, as a placeholder,
   only as a tooltip or an accessible name (on hover or focus), or as a message.
   A text with a number has a row for each form ("1 row needs a fix." and "{n}
   rows need a fix."): the form for one is a sentence of its own, and the Test
@@ -272,8 +277,9 @@ there, with the part's `@expect` lines when the package's QA wrote some (`style:
 = .nav-group .label, @expect font-size 11px, letter-spacing 0.06em`). The check reads the drawing's whole computed
 style for each mapped part (font, weight, line-height, colours, background, borders, radii, shadow, spacing, size,
 transform), not only what `@expect` lists, and any property that differs fails it. A difference the job must keep
-(the component library draws it so, accessibility needs it, a person decided it) is written next to the part with
-its reason (`allow font-family: library: …`); one nobody has decided yet is a question, not an assumption.
+(the component library draws it so, accessibility needs it, a person decided it, the drawing's number has no token,
+the spec or the ticket says otherwise) is written next to the part with its reason (`allow font-family: library: …`).
+One the order of the design rules does not settle is a question, not an assumption.
 
 ## Write spec.md
 

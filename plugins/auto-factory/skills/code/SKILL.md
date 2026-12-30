@@ -1484,12 +1484,24 @@ radii, shadow, padding, margin, gap, width, height and transform, plus every pro
 `@expect` lines). fx compares them the way the comparer reads values (colours within 2 of r+g+b, lengths within half
 a pixel, a pixel for sizes, em and rem in px, the first font family). Unlike `t.design`, **a property that differs
 from the drawing fails the gate**, whether `@expect` names it or not, unless the script's `allow` gives it a reason
-that starts with `library:` (the component library draws it so), `accessibility:` or `human:` (a person decided,
-with where). A drawing that disagrees with its own `@expect` while the app follows `@expect` is a note for the
+that starts with `library:` (the component library draws it so), `accessibility:`, `token:` (the drawing's value has
+no token: the nearest was taken), `spec:` (the drawing goes against the Spec or the ticket) or `human:` (a person
+decided, with where). A drawing that disagrees with its own `@expect` while the app follows `@expect` is a note for the
 design side. A mapped element that is not there on either side, or a page the package does not have, fails too.
 `ui.md` lists every part under `## Design style`, and the UI reviewer decides each one in the same `## Design`
 table (a row per mapped part, `ok` only when every exemption holds up); `fx verdicts` refuses a review that leaves
 one out. A mobile app has no computed CSS: there the style is compared by eye.
+
+**The design's rules, without asking for them.** fx puts them in the prompts of every job that changes a screen
+(`Design rules`): build what the design draws; differ only for `token:`, `spec:`, `accessibility:` (besides `library:`
+and `human:`), each with a row in the job's `design-vs-ds.md`, which the pull request shows; when sources disagree the
+first of `design.order` wins (default: tokens, the package's spec.md, the component's Spec page, sample HTML and
+drawings), decided without a question unless the order does not settle it; tokens only; texts word for word from
+`design.texts` or the design system. With `design.tokens` set (files, prefix), `fx design check <job>`, `fx checks` and
+the gate fail every colour, font size and spacing the job wrote as a value and every token that does not exist, unless
+the file has a row with the path, the value and a reason. When the user types such rules in a request, they are
+already in force: say so, and offer to save what differs in `factory.json`. When `fx doctor` says `design.tokens` is
+not set for a UI with a design system, offer once to set it (init.md, "Design rules").
 
 **The Spec's own coverage.** A package made with design-qa 2.25 or later answers the edge questions of each screen
 (Câu hỏi biên), lists the states each screen must have (Ma trận trạng thái) and what each button leads to (Luồng).

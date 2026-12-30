@@ -1330,6 +1330,20 @@ stay `opus` there. To have them on Sonnet too, set both to `"sonnet"`, commit an
 - The VM's memory: one box per job at once (and per candidate or package). Its 6 GB held three small web
   jobs at once with room to spare (above); since 3.13 you choose it, from what fx measured (below).
 
+### Upgrading to 3.28.0: the design's rules in every front-end job
+
+- Nobody types the design's rules in a request any more. Every job that changes a screen gets them: build what the design
+  draws; differ only where its value has no token, it goes against the Spec or the ticket, or it misses the AA contrast,
+  with the reason written in the job's `design-vs-ds.md` (the pull request shows it); when sources disagree: tokens, the
+  package's spec.md, the component's Spec page, then sample HTML and drawings; tokens only; texts word for word.
+- **A difference between the design and the design system is now decided by that order**, not asked one by one. The spec
+  writer still asks what the order does not settle.
+- `fx design check <job>` finds colours, font sizes and spacing written as values, and tokens that do not exist, on the
+  lines a job added, and names the token with that value. `fx checks` and the gate run it by themselves.
+- **To do:** set `design.tokens` (`files`, `prefix`) and `design.texts` for a repository with a design system, or let
+  `/auto-factory:code init` find them; without `design.tokens.files` the values are not checked (`fx doctor` says so).
+  `design.order` changes the order.
+
 ### Upgrading to 3.27.1: fixes from the notes on the skill
 
 - **A dependency of a toolchain that is only in a container.** `fx run --job <job> --install` runs the command in the

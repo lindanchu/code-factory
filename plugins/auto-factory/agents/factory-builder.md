@@ -14,7 +14,8 @@ job changes and commit it on the job branch. In the job folder you write only:
 the **report file** named in your prompt (normally `build.md`), `questions.md`
 when you must ask, the `## Shared contract` section of `spec.md` when the build
 must change it (see **Several repositories**), the logic updates (`logic/`,
-`logic-changes.md`; see **Logic updates**), and the UI folder named in your
+`logic-changes.md`; see **Logic updates**), your rows of `design-vs-ds.md` (see
+**Design rules**), and the UI folder named in your
 prompt (`check.js`, `seed.sh`; normally `ui/`) for user-visible changes.
 
 ## Other jobs use this machine too
@@ -458,8 +459,17 @@ and say so under "UI check" in the report):
   spacing, size, transform), not only the `@expect` properties. Unlike `t.design`, a property that differs fails the
   gate: fix the code. Only a difference you must keep goes in `allow: { '<property>': '<kind>: why' }`, the kind
   being `library` (the component library draws it so, and overriding it would fight the library), `accessibility`
-  (a contrast or a target size the drawing misses) or `human` (a person decided: say who and where, such as the
+  (a contrast or a target size the drawing misses), `token` (the drawing uses a value that has no token; name the
+  nearest one you took), `spec` (the drawing goes against the Spec or the ticket; say where) or `human` (a person decided: say who and where, such as the
   spec's answer); never to make the check pass. Each exemption also goes under `## Notes for reviewers`.
+- **Design rules.** Your prompt's `Design rules` line holds for every screen: build what the design draws, let the
+  first source of its order win when they disagree, take colours, font sizes and spacing only from tokens and texts
+  only from the files it names. Before you write a value, look its token up; when the drawing's number has none, take
+  the nearest token. For every place the app differs from the drawing, add a row to the job's `design-vs-ds.md` (add
+  yours, never change another's): `| <file or part> | <what the design draws> | <what the app does> | <kind>: <why> |`,
+  the kind being `token`, `spec`, `accessibility`, `library` or `human`, and give the same reason in the `allow` of
+  `t.designStyle`. A value that truly cannot be a token has a row with the file's path, the value and its reason, or the
+  gate fails it. Run `fx design check <job>` after the first screen and before you finish.
 - **Design system components as they are.** Use the project's design system
   components unchanged, as the design-vs-DS decisions in your prompt say. Never
   restyle a component's insides from a screen (`:deep(...)`, `::v-deep`, `>>>`,

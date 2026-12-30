@@ -100,6 +100,8 @@ ESCALATE if any of those fails, or if the change:
   component's insides, or a change to the design system's own files) that
   neither the knowledge nor the job's design-vs-DS file records a person's
   decision for.
+- departs from the design with a reason in the job's design-vs-DS file that does
+  not hold up by the `Design rules` line of your prompt.
 - calls an API that no app of the job ran (the spec's `## Out of scope` says it
   was not tested against a real API): say so plainly under "For the human",
   and escalate when the change's point is that call.

@@ -77,7 +77,7 @@
 // computed style of the first element each selector finds (a Playwright selector) is read on both sides: the list of
 // properties fx gives (font, line-height, colours, background, borders, radii, shadow, spacing, size, transform) and
 // every property of `expect`. fx compares them: a property that differs fails the check unless `allow` gives it a
-// reason starting with library:, accessibility: or human:. It never throws: the script goes on.
+// reason starting with library:, accessibility:, token:, spec: or human:. It never throws: the script goes on.
 
 'use strict';
 const fs = require('fs');

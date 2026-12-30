@@ -650,6 +650,20 @@ files and every style rule a job adds that reaches inside a child component (`:d
 Write in the repository's `ui.md` which components and tokens the design system has and where its Gallery is: the
 spec writer compares the design with it.
 
+**Design rules.** Every job that changes a screen gets the design's rules in its prompts, so nobody types them in a
+ticket: build what the design draws, differ only with a reason, which source wins, tokens only, texts word for word.
+Find what they need yourself, show it in one line and let the user correct it:
+- `design.tokens.files`: the globs of the files that define the design system's tokens (`tokens.css`, a theme file),
+  and `design.tokens.prefix`: what their names start with (`--ds-`). With them, `fx design check`, `fx checks` and the
+  gate fail a colour, a font size or a spacing written as a value, and a token that does not exist, on the lines a job
+  adds. `design.tokens.ignore`: globs left out (generated files). Never set them for a UI that has no tokens;
+- `design.texts`: the globs of the files screen texts come from (`content/*.json`, `i18n/*.json`), empty when they are
+  written in the screens;
+- `design.order`: which source wins when they disagree, first to last. Empty means tokens, the design package's
+  spec.md, the component's Spec page in the design system, then sample HTML and drawings; set it only when the user
+  wants another order.
+In a project of several repositories these are in the repository's entry (`"design": {"tokens": {...}}`).
+
 **Design site.** Ask, in plain words, whether the design team publishes its packages to a design site (a static site
 whose links tickets carry, `<site>/<platform>/features/<name>/spec.md` and the like, instead of an attached zip). When
 it does, ask for the site's base URL (https) and put it in `design.sites` (one entry per site). fx then fetches a

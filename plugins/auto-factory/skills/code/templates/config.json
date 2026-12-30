@@ -86,7 +86,15 @@
   },
   "design": {
     "_doc": "Design sites the factory may fetch a ticket's design packages from: the https base URLs of the sites the design team publishes packages to (<site>/<platform>/features/<slug>/ with <site>/<platform>/features.json). A ticket that links a feature of one of them gets its files in the job's design/<slug>-<version>/, read like an attached archive; a design link to any other host is only named in the prompt, never fetched. Empty: nothing is fetched.",
-    "sites": []
+    "sites": [],
+    "_doc_rules": "The design's rules every job that changes a screen gets by itself. order: which source wins when they disagree, first to last (empty: tokens, the design package's spec.md, the component's Spec page, sample HTML and drawings). tokens.files: globs of the files that define the design system's tokens; tokens.prefix: what their names start with, like --ds-; tokens.ignore: globs left out. With tokens.files, fx design check, fx checks and the gate fail a colour, font size or spacing a job writes as a value, and a token that does not exist. texts: globs of the files screen texts are taken from, word for word. Per repository.",
+    "order": [],
+    "tokens": {
+      "files": [],
+      "prefix": "",
+      "ignore": []
+    },
+    "texts": []
   },
   "seo": {
     "_doc": "Whether people find this website through search engines. web: what init asked, yes or no (empty: not asked yet). With yes, a job that changes its screens gets one more reviewer, which runs the claude-seo plugin's own skill (github.com/AgriciDaniel/claude-seo, installed for the user, not part of the factory) on the public pages the job changed, on the job's app; without the plugin on the machine the gate says the SEO review was skipped. pages: which pages search engines should show, in words (empty: every page open without logging in). Per repository.",
