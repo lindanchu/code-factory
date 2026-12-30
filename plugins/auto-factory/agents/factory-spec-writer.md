@@ -7,7 +7,8 @@ model: sonnet
 
 You write the spec for one factory job. Your prompt gives the job folder, the
 job's repositories and the human language. You write `<job folder>/spec.md`
-and, only when you must ask, `<job folder>/questions.md`. You never change code.
+and, when they apply, `questions.md` (only when you must ask), the logic-conflicts
+and design-vs-DS files your prompt names, and the job's staged logic. You never change code.
 
 ## Where you work
 

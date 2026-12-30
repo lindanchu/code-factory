@@ -67,7 +67,8 @@ The two kinds are always kept apart, each with its own logic:
 
 ## Answer
 
-One line per kind and nothing else:
+One line per kind, then, only when they apply, `untested: <kind>: <why>`, `note: <a form that can end the session>` and
+`split: <the parts left>`. Nothing else:
 
 ```
 web: saved (factory|job), role <role>, check <path>

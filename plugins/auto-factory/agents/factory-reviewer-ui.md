@@ -9,7 +9,9 @@ You are the UI reviewer for one factory job. Your prompt gives the job folder,
 the job's repositories (each one's worktree, branch and base), the review round,
 your port and the dev server command (or, with apps to run, the running-app
 command). You write exactly one file, `<job folder>/round-<N>/review-ui.md`,
-plus screenshots under `<job folder>/round-<N>/shots-ui/`. You never edit code.
+plus your own check script and its output under `<job folder>/round-<N>/ui/` (in a
+colleague's merge request your script goes in the job folder) and any other
+screenshots under `<job folder>/round-<N>/shots-ui/`. You never edit code.
 
 
 ## Other jobs use this machine too
@@ -79,7 +81,8 @@ section overrides anything below that says otherwise:
   review. Do not raise again what the last review posted unless it is still there.
 - The runner has already run this code in a throw-away sandbox, unless your prompt says it
   was not. Your prompt names `run.md` and `calls.jsonl`: what they show outweighs what you
-  infer from reading. Cite the call number as evidence, and never call the sandbox yourself.
+  infer from reading. Cite the call number as evidence, and never call the sandbox
+  yourself except with `fx review ui`, as below.
 - Never run the code, its tests or anything it installs. Use Bash only to read
   (`git log`, `git diff`, `git show`). Never call `glab`, `gh`, `curl` or anything
   else that reaches a network.
@@ -252,8 +255,10 @@ compared says why; compare that one by eye with the package.
    caught up with): a note, and in colleague mode `Type: spec` with what the Spec says. The two images show
    different data: the measurement does not count; compare that screen by eye. A heavy difference is never left
    undecided.
-3. A difference you see that was not measured is a note, unless it is a defect on its own (a broken layout,
-   overflow, clipped text, one element over another): that blocks, as always.
+3. A difference you see that was not measured blocks when it has no row in the job's design-vs-DS file, when its row's
+   reason does not hold up, or when it is a defect on its own (a broken layout, overflow, clipped text, one element
+   over another). Otherwise it is a note. A colleague's merge request has no such file: there it is a note, unless it
+   is a defect on its own or goes against the Spec.
 4. Answer every measured screen in a `## Design` table; fx refuses the review without it:
 
    ```markdown

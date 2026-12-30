@@ -23,7 +23,7 @@ security-audit skill, which can find what no scanner rule describes:
    usage allowance) and ask with AskUserQuestion whether to install it:
    `npx skills add https://github.com/cloudflare/security-audit-skill --skill security-audit`
    (add `--global` if they want it for every project). After installing, the
-   user must start a new conversation for the skill to appear; say so and stop.
+   user must start a new conversation for the skill to appear; say so and stop (nothing here can do that for them).
 2. Ask which profile to run (quick, standard, deep), and in a project of several
    repositories which of them. For each, open a read-only clone with
    `python3 ${CLAUDE_SKILL_DIR}/fx code open --repo <name>` and run the skill on the `path` it

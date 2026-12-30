@@ -479,6 +479,10 @@ class SetupEnvTest(BoxCase):
 # 2. no command wipes what another wrote, and one job runs one long step at a time
 
 class OneJobSeveralCommandsTest(BoxCase):
+    def busy_files(self):
+        d = os.path.join(self.box.env["FACTORY_STATE_DIR"], "run", "locks")
+        return [os.path.join(d, n) for n in os.listdir(d) if n.endswith(".busy.lock")]
+
     def test_what_is_noted_during_a_gate_is_still_there_after_it(self):
         f = self.box.factory("upd", checks=SLOW_CHECKS % 3)
         job = self.box.new(f, "UPD-1")["job"]
@@ -540,6 +544,8 @@ class OneJobSeveralCommandsTest(BoxCase):
         self.wait_for(lambda: os.path.exists(pidfile) and slurp(pidfile).strip(), what="the checks to run")
         left = int(slurp(pidfile))
         self.addCleanup(lambda: alive(left) and os.kill(left, signal.SIGKILL))
+        # fx notes what it started a moment after it started it (it asks the system when that was): killed before, nobody can know
+        self.wait_for(lambda: any('"pgid": %d,' % left in slurp(p) for p in self.busy_files()), what="fx to note the checks")
         gate.kill()
         gate.communicate()
         self.assertTrue(alive(left))  # the checks of the killed gate are still running
@@ -1672,7 +1678,7 @@ class FairnessTest(Machine):
     settings = {"starve_sec": 1.5}
 
     def test_a_large_step_is_overtaken_only_for_so_long(self):
-        first = self.step("first", seconds=1.0)
+        first = self.step("first", seconds=2.5)  # long enough for a small one to start beside it, also on a slow machine
         self.wait_for(lambda: self.started("first"), what="first to start")
         big = self.step("big", seconds=0.3, need="docker_mb=8000")  # needs the machine nearly to itself
         self.wait_for(lambda: len(self.waiting()) == 1, what="big to wait")

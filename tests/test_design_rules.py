@@ -105,6 +105,9 @@ class DesignCheckTest(GateCase):
         for part in ("exactly what the design draws", "`token:`", "`spec:`", "`accessibility:`", "`--ds-*`",
                      "content/*.json", "design check %s" % self.job, " > ".join(fx.DESIGN_ORDER)):
             self.assertIn(part, said)
+        self.assertIn("design check %s --wp ui`" % self.job, fx.design_rules(rctx, job, "builder", self.jd, " --wp ui"))
+        res = self.ok("ctx", self.job, "--agent", "approver")  # it runs one criterion's test, in its turn like the others
+        self.assertIn("Heavy commands (", slurp(res["prompt_file"]) if res.get("prompt_file") else str(res))
         for surfaces, there in ((["ui"], True), (["api"], False)):
             j = ctx.load(self.job)
             j["surfaces"] = surfaces

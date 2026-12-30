@@ -248,8 +248,8 @@ board that agent has finished.
     says otherwise or leaves open, with the file it changes. One at a time, ask whether to change it.
     A later job reads these files, so one left stale misleads it. For each yes, `fx review decisions
     <id> --text "<the decision → the file>"`, make exactly that edit (the one thing you write yourself
-    in a review), then `fx logic check` and `fx knowledge check` and fix what they report. Tell the user
-    to commit them in the factory repository. When a change to a ticket also changes code, say on that
+    in a review), then `fx logic check` and `fx knowledge check` and fix what they report. Commit only the
+    files you changed, by name, in the factory repository, push, and say so. When a change to a ticket also changes code, say on that
     ticket what the code does now and what it has to become. Every Jira write is asked first.
 
 #### Several merge requests of one ticket
@@ -319,8 +319,8 @@ step 5 and asks.
 
 To teach one outside init: `fx review learn <name>` opens a clone of it and prints where
 its knowledge goes (`knowledge/<repo>/`). Run `fx scan --source <path>` and
-`fx style-sample --source <path>`, read its code as **Existing code** says, and write there
+`fx style-sample --source <path>`, read its code as **Existing code** in `init.md` says, and write there
 the files that apply (`architecture.md`, `style.md`, `stack.md`, `api.md`, `ui.md`,
 `testing.md`, `environment.md`). Then `fx review learn <name> --check` until it is clean,
-and `fx review learn <name> --close`. Tell the user to commit them in the factory
-repository.
+and `fx review learn <name> --close`. Commit the files you wrote, by name, in the factory
+repository, push, and say so.

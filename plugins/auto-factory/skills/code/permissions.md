@@ -155,9 +155,12 @@ the builder wrote that code.
 rows: <n> routes, users <names>
 rule: <one rule in plain words, such as "a viewer sees only the projects assigned to them">
 doubt: <METHOD /route>: <what the code does, what you wrote, the question for the user>
+not_app: <METHOD /route>: <why it is not the app's>
+out_of_scope: <module>: <n> routes
 ask: <what you need from the user, in plain words>
 split: <a part left for another run, such as the modules not done yet>
 ```
 
-At most 8 `rule:` lines, all `doubt:` lines (the user reads them, not the whole table), `ask:` only when you cannot go
+At most 8 `rule:` lines, all `doubt:` lines (the user reads them, not the whole table), `not_app:` and `out_of_scope:` when
+there are any (the user confirms them), `ask:` only when you cannot go
 on. Then nothing else.

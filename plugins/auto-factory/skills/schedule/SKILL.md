@@ -1,7 +1,7 @@
 ---
 name: schedule
-description: Plan the user's own open Jira tickets of this factory's project over the next days and, once they agree, work through the plan with the software factory - each ticket and each review in a background session, questions brought here one at a time, the next ticket when one is merged. Only when the user types /auto-factory:schedule with a time (3d, 1w), with done <KEYS> or stop, or with nothing to go on with the saved plan.
-argument-hint: [<3d|5d|1w|2w> | done <KEYS> | stop]
+description: Plan the user's own open Jira tickets of this factory's project over the next days and, once they agree, work through the plan with the software factory - each ticket and each review in a background session, questions brought here one at a time, the next ticket when one is merged. Only when the user types /auto-factory:schedule with a time (3d, 1w), with night, done <KEYS> or stop, or with nothing to go on with the saved plan.
+argument-hint: [<3d|5d|1w|2w> | night | done <KEYS> | stop]
 model: sonnet
 disable-model-invocation: true
 ---

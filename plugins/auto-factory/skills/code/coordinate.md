@@ -15,13 +15,14 @@ questions and answers, and keep the overview. So the limit of 3 jobs per session
 
 1. **May background sessions write here?** `python3 ${CLAUDE_SKILL_DIR}/fx session allow-background`. `next: ask`: ask the
    user with AskUserQuestion, with its `why` in plain words, naming the `file` and the setting; on a yes run its `then`. On a
-   no, stop: say that `/auto-factory:code <tickets>` runs up to 3 in this session instead.
+   no, ask whether to run up to 3 of them in this session instead (`/auto-factory:code <tickets>`, as if typed).
 2. **Your name.** The sessions report to this one by name. fx reads it by itself; when it answers that it cannot, find it
    with ListAgents and add `--coordinator "<name>"`.
 3. **Open the tickets.** Typing `coordinate <tickets>` is the user's yes to those tickets and to no other:
    `python3 ${CLAUDE_SKILL_DIR}/fx session open <tickets> --background --yes`. It opens as many as run side by side
    (`sessions.side_by_side`, 3 unless set) and names the rest in `not_opened`. Give the user one line per session: the
-   ticket and its `attach` command.
+   ticket and its `attach` command. With `wait_room` the machine is short of room now (`why_not`): tell the user in one line, run it in the background
+   (`run_in_background: true`), and open them when it ends; `--anyway` only when the user says so.
 4. **The next ticket.** When a job is handed off, say so and ask whether to start the next one of `not_opened`; without
    asking only when the user said to go on by yourself.
 5. **Messages.** Each session writes to you with SendMessage: a question, a blocker, a merge request, a result. Do what it
@@ -37,10 +38,11 @@ waiting: the one that holds up most first, and say how many wait. Then send the 
   second time (commit `factory.json` and push): `pr.target` (the branch merge requests go into, per repository),
   `sessions.review: "auto"` (every merge request gets its review), `sessions.side_by_side`.
 
-**A merge request.** Its link is ready to merge only once a review passed on its last commit. Until then say it is being
-reviewed.
+**A merge request.** On GitLab, and when it is not a draft, its link is ready to merge only once a review passed on its last
+commit; until then say it is being reviewed. Elsewhere give the link and say that no independent review can read it.
 1. The job's session reports the link and its commit. Open the review: `python3 ${CLAUDE_SKILL_DIR}/fx session open <ticket>
-   --review --background --yes`, after the user's yes, or without asking with `sessions.review: "auto"`. With
+   --review --background --yes`, after the user's yes, or without asking with `sessions.review: "auto"` or for a ticket
+   of a schedule the user agreed to (that yes covers its reviews). With
    `open_first` the user first opens the merge request themselves.
 2. The review session sends its findings, each in plain words with what it recommends. Go through them with the user one
    at a time: fix now / later / not wanted. Send the choices back; it runs `fx review handover` and answers with a
@@ -56,7 +58,8 @@ Tell the user in one line which tickets go through their gate again, and why.
 
 **What needs the user in person.** When a session reports that Claude Code refused an action, or that it needs a consent
 you cannot give, a relayed yes does not count and you do not try to get around it. Give the user two things: the `attach`
-command of that session, and the sentence to type there.
+command of that session, and the sentence to type there. This is the one thing they have to type; then ask **Done** /
+**Later** like for anything only they can do.
 
 ## In a ticket's own session
 
@@ -81,4 +84,13 @@ with these changes:
 - `fx take-base <KEY>`, when the coordinator sends it: run it once no agent of the job is at work. `next: gate` → the
   gate, then the reviews, as after a build. `next: builder` (conflicts) → a builder with its `task`, then the gate.
   Compare what the job adds to the files in `factory_files_both_add_to` with what is there now.
+- **In the night** (your first message says so): what the user answered before is there, do not ask it again. `--base` takes
+  only the repositories the job has. Then:
+  - Intake and spec run at once, and ask everything they can think of now: the user is still there for a short while. A
+    product choice you would only meet while building is a question for the spec.
+  - Before the first builder, and again whenever you go on after a question: `python3 ${CLAUDE_SKILL_DIR}/fx schedule turn <KEY>`
+    with `run_in_background: true`. `next: go` → build. It waits while enough other tickets are being built.
+  - Whatever needs the user from then on, a dialog of fx included: `python3 ${CLAUDE_SKILL_DIR}/fx schedule park <KEY> "<question,
+    options, the one you recommend>"`, then the message to the coordinator as always, and end your turn. Never choose for the
+    user because they sleep, and never take a check out of the way. The turn goes to another ticket.
 - **Learn** only when the coordinator says the ticket is merged, or when it is over without a merge request.

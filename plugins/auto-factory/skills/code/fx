@@ -2264,11 +2264,12 @@ def cmd_branches(ctx, a):
     res = {"ok": True, "repos": per, "remote_defaults": defaults, "configured_bases": bases,
            "next": "ask the user with AskUserQuestion, one question per repository (at most 4 in one call): the first "
                    "branches as options (the first one recommended), any other branch through Other"}
-    fixed = {n: t for n, t in ((n, pr_target_set(ctx, n)) for n in names) if t} if job else {}
-    if fixed:  # said once, for every pull request (pr.target)
+    fixed = {n: t for n, t in ((n, night_said(ctx, job.get("issue_key"), "target", n) or pr_target_set(ctx, n))
+                               for n in names) if t} if job else {}
+    if fixed:  # said once, for every pull request (pr.target), or for this ticket before a night
         res["targets_set"] = fixed
         if len(fixed) == len(names):
-            res["next"] = "the targets are set in factory.json (pr.target): do not ask, run fx pr"
+            res["next"] = "the user said the targets already (pr.target, or before the night): do not ask, run fx pr"
     if len(names) == 1:
         res.update(branches=per[names[0]], remote_default=defaults[names[0]], configured_base=bases[names[0]])
     if not job or isinstance(job.get("repos_pending"), list):
@@ -4130,7 +4131,8 @@ def cmd_ctx(ctx, a):
     dctx = repo_ctx(ctx, ui_repo(ctx, job)) if several else rctx
     if agent in ("spec", "builder", "ui", "approver") and (
             "ui" in (job.get("surfaces") or []) or design_packages((job.get("design") or {}).get("dir"))):
-        lines.append(design_rules(dctx, job, agent, jd))
+        lines.append(design_rules(dctx, job, agent, jd, (" --wp %s" % a.wp) if wp else
+                                  (" --candidate %d" % cand["k"]) if cand else ""))
         if agent == "spec":
             lines.append("Design vs design system: %s (write it: each part the design draws otherwise than the source that "
                          "wins, and the reason)" % os.path.join(jd, DESIGN_VS_DS))
@@ -4186,7 +4188,7 @@ def cmd_ctx(ctx, a):
     elif agent == "builder" and uctx.c("ui_checks.enabled", True):
         lines.append("UI checks: not available (no app.up command to run the app); skip the Playwright UI check "
                      "and say so in the report")
-    if agent in ("builder", "code", "security", "verifier", "ux", "ui"):
+    if agent in ("builder", "code", "security", "verifier", "ux", "ui", "approver"):
         which = (" --wp %s" % a.wp) if wp else (" --candidate %d" % cand["k"]) if cand else ""
         turn = ("It runs in the clone with that clone's port, database name and id, and takes its turn on a machine other "
                 "jobs use at the same time; exit code 75 with `next: wait` means run the same command again. Every "
@@ -5290,7 +5292,7 @@ def design_problem(rctx, view, jd):
                 "\n- and %d more (fx design check)" % (len(got) - 40) if len(got) > 40 else "")]
 
 
-def design_rules(uctx, job, agent, jd):
+def design_rules(uctx, job, agent, jd, which=""):
     """The project's design rules for an agent's prompt: what the drawing decides, which source wins, tokens, texts."""
     order = [str(x) for x in uctx.c("design.order", None) or [] if str(x).strip()] or list(DESIGN_ORDER)
     conf = uctx.c("design.tokens", None) or {}
@@ -5314,8 +5316,8 @@ def design_rules(uctx, job, agent, jd):
             "from memory" % ("%s or the design system" % ", ".join(texts) if texts else
                              "the project's content files or the design system")]
     if agent == "builder" and files:
-        said.append("`%s design check %s` finds the values written without a token; `fx checks` and the gate run it too, and "
-                    "it fails them" % (FX_CMD, job["id"]))
+        said.append("`%s design check %s%s` finds the values written without a token; `fx checks` and the gate run it too, "
+                    "and it fails them" % (FX_CMD, job["id"], which))
     if agent in ("ui", "approver"):
         said.append("Judge every row of that file: a reason that does not hold up is a blocking finding, and so is a "
                     "difference with no row")
@@ -16901,7 +16903,8 @@ def cmd_schedule(ctx, a):
     if a.action in ("new", "check") and not a.arg:
         raise FxError("fx schedule new <time>, like 3d or 1w; fx schedule check <id>")
     {"new": schedule_new, "check": schedule_check, "show": schedule_show, "next": schedule_show, "done": schedule_done,
-     "work": schedule_work, "watch": schedule_watch, "stop": schedule_stop}[a.action](ctx, a)
+     "work": schedule_work, "watch": schedule_watch, "stop": schedule_stop, "night": schedule_night,
+     "sleep": schedule_sleep, "morning": schedule_morning, "turn": schedule_turn, "park": schedule_park}[a.action](ctx, a)
 
 
 # The schedule that is worked through: jobs/_schedules/current.json (the days as they were proposed, and what the person
@@ -16926,11 +16929,8 @@ def schedule_current(ctx):
     return cur
 
 
-def schedule_state(ctx, key, marks):
-    """(state, job id, pull requests) of a ticket: done (the person said so), merged, review (its pull request waits for
-    a person), closed (without a merge), working, rejected or todo."""
-    if key in marks:
-        return "done", None, []
+def schedule_job(ctx, key):
+    """The latest job of a ticket, or None."""
     mine = []
     for jid in ctx.list_ids():
         try:
@@ -16939,9 +16939,17 @@ def schedule_state(ctx, key, marks):
             continue
         if j.get("issue_key") == key:
             mine.append(j)
-    if not mine:
+    return max(mine, key=lambda j: j.get("created_at") or "") if mine else None
+
+
+def schedule_state(ctx, key, marks):
+    """(state, job id, pull requests) of a ticket: done (the person said so), merged, review (its pull request waits for
+    a person), closed (without a merge), working, rejected or todo."""
+    if key in marks:
+        return "done", None, []
+    job = schedule_job(ctx, key)
+    if not job:
         return "todo", None, []
-    job = max(mine, key=lambda j: j.get("created_at") or "")
     prs = [r["pr"] for r in job_repo_rows(None, job) if r.get("pr")]
     if job.get("stage") == "rejected":
         return "rejected", job["id"], prs
@@ -17053,12 +17061,16 @@ def schedule_now(ctx, cur, states=None):
 
 
 def schedule_review_of(ctx, key, jid):
-    """The review of a ticket's merge requests, for the commit that is on them now: open-first (the person opens the merge
-    request), needed, running or done; with each review's outcome."""
+    """The review of a ticket's merge requests, for the commit that is on them now: none (/auto-factory:review cannot read
+    it: a draft, or not on GitLab), open-first (the person opens the merge request), needed, running or done; with each
+    review's outcome."""
     job = ctx.load_exact(jid)
-    names = job_pr_names(job)
-    if any(not job["repos"][n].get("pr_url") for n in names):
-        return {"review": "open-first"}
+    if job.get("incomplete") and ctx.c("pr.draft_when_incomplete", True):
+        return {"review": "none", "review_why": "a draft: a human looks at it first"}
+    every = job_pr_names(job)
+    names = [n for n in every if remote_provider(ctx, job, n)[0] not in ("github", "bitbucket")]
+    if not names:
+        return {"review": "none", "review_why": "the review reads merge requests from GitLab only"}
     last = {}
     for j in review_jobs(ctx):
         if j.get("issue_key") == key and (j.get("updated_at") or "") >= (last.get(j.get("repo")) or {}).get("updated_at", ""):
@@ -17069,12 +17081,225 @@ def schedule_review_of(ctx, key, jid):
     live = claude_sessions()
     begun = not rows and any(r.get("review") and r.get("ref") == key and background_state(ctx, r, live) == "open"
                              for r in background_rows(ctx))
-    state = "running" if begun or any(r["stage"] != "done" for r in rows) else \
+    # fx does not see a merge request opened by hand: a review that read it says it is there
+    unseen = any(not job["repos"][n].get("pr_url") and n not in last for n in names)
+    state = "running" if begun or any(r["stage"] != "done" for r in rows) else "open-first" if unseen else \
         "done" if len(rows) == len(names) and all(r["on_last_commit"] for r in rows) else "needed"
-    return dict({"review": state}, **({"reviews": rows} if rows else {}))
+    return dict({"review": state}, **dict({"reviews": rows} if rows else {}, **(
+        {"not_reviewed": [n for n in every if n not in names]} if len(names) < len(every) else {})))
 
 
-def schedule_work(ctx, a):
+# --- the night: nobody answers and nobody merges
+#
+# Everything the person has to say is asked before they go to bed: the branches first (where the code comes from and where
+# the merge requests go), ZAP, then what each ticket's intake and spec ask. So every ticket of the night has its session at
+# once, and only the building takes turns (sessions.side_by_side). A merge request, and a ticket whose question came up in
+# the night, give their turn to the next one. jobs/_schedules/night.json: {schedule, tickets, said: {KEY: base, target, zap,
+# phones}, turns, parked: {KEY: question}, asleep, over}.
+
+NIGHT_HOURS = 8
+NIGHT_MOST = 8          # sessions at once, however much would fit into the night
+NIGHT_POLL_SEC = 30
+NIGHT_ASKING = ("intake", "needs-info", "spec")     # a ticket that may still ask
+NIGHT_BUILDING = ("build", "review", "approve", "pr")
+
+
+def night_load(ctx):
+    try:
+        n = json.loads(read(schedule_current_path(ctx, "night.json"), "") or "{}")
+    except ValueError:
+        n = {}
+    n = n if isinstance(n, dict) else {}
+    for key, empty in (("tickets", []), ("said", {}), ("turns", {}), ("parked", {})):
+        if not isinstance(n.get(key), type(empty)):
+            n[key] = empty
+    return n
+
+
+@contextlib.contextmanager
+def night_change(ctx):
+    """The night, to change it: several sessions do."""
+    folder = os.path.join(ctx.jobs, SCHEDULE_DIR)
+    os.makedirs(folder, exist_ok=True)
+    with path_lock("night", folder):
+        n = night_load(ctx)
+        yield n
+        write_atomic(schedule_current_path(ctx, "night.json"), json.dumps(n, indent=1, ensure_ascii=False) + "\n")
+
+
+def night_on(ctx):
+    """The night of the saved schedule while it lasts, else None."""
+    n = night_load(ctx)
+    if not n["tickets"] or n.get("over"):
+        return None
+    try:
+        return n if schedule_current(ctx)["id"] == n.get("schedule") else None
+    except FxError:
+        return None
+
+
+def night_said(ctx, key, what, name):
+    """The branch the person named before the night for a ticket's repository ("base", "target"), or None."""
+    said = (night_load(ctx)["said"].get(key or "") or {}).get(what) or {}
+    return said.get(name) or said.get("*")
+
+
+def night_words(ctx, key):
+    """What the session of a ticket of the night is told: what was answered already, and to take turns."""
+    n = night_on(ctx)
+    if not n or key not in n["tickets"]:
+        return ""
+    said = n["said"].get(key) or {}
+    flags = lambda flag, d: " ".join("%s %s" % (flag, shlex.quote(b if r == "*" else "%s=%s" % (r, b))) for r, b in d.items())
+    rows = ["the code comes from: %s" % flags("--base", said.get("base") or {})]
+    if said.get("target"):
+        rows.append("the merge requests go into: %s (fx pr knows: it needs no --target)" % flags("--target", said["target"]))
+    rows += ["%s: --%s %s" % (words, k, said[k]) for k, words in (("zap", "ZAP in its gate"), ("phones", "its phones"))
+             if said.get(k)]
+    return ("\n\nThis ticket runs in the night: also read \"In the night\" there. The user answered these already, do not ask "
+            "them again: %s." % "; ".join(rows))
+
+
+def night_holds(ctx, n, key, live, rows):
+    """Whether a ticket is being built now. Not while it waits for an answer, nor once it is handed off, nor when its
+    session is gone."""
+    job = schedule_job(ctx, key)
+    if key in n["parked"] or not job or job.get("stage") not in NIGHT_BUILDING:
+        return False
+    row = next((r for r in rows if r.get("ref") == key and not r.get("review")), None)
+    return not row or not live or background_state(ctx, row, live) == "open"
+
+
+def night_asking(ctx, n):
+    """The tickets of the night that may still ask something: their spec is not there yet."""
+    left = []
+    for key in n["tickets"]:
+        job = schedule_job(ctx, key)
+        if key not in n["parked"] and (not job or job.get("stage") in NIGHT_ASKING):
+            left.append(key)
+    return left
+
+
+def schedule_night(ctx, a):
+    """Without tickets: what to ask before the night. With them and --yes: record the answers. Nothing starts here."""
+    cur = schedule_current(ctx)
+    days = schedule_progress(ctx, cur)["days"]
+    rows = {t["key"]: t for d in days for t in d["tickets"]}
+    ready = [k for k, t in rows.items() if t["state"] == "todo" and not t.get("waits_for")]
+    zap = zap_ask(ctx)
+    phones = any((mobile_conf(repo_ctx(ctx, r)) or {}).get("platforms") for r in ctx.repo_names())
+    fixed = {n: t for n, t in ((n, pr_target_set(ctx, n)) for n in ctx.repo_names()) if t}
+    keys = [k.upper() for x in a.arg for k in x.split(",") if k]
+    if not keys:
+        hours = schedule_history(ctx)["median_hours_start_to_pull_request"]
+        n = side_by_side(ctx) * (max(1, int(NIGHT_HOURS / hours)) if hours else 1)
+        res = {"ok": True, "tickets": [{"key": k, "summary": rows[k]["summary"]} for k in ready],
+               "suggest": ready[:min(n, NIGHT_MOST)],
+               "suggest_from": "a job took %s hours here (half took less), %d are built side by side" % (hours, side_by_side(ctx))
+               if hours else "a guess: no finished job here says how long one takes",
+               "waits_for_a_merge": [k for k, t in rows.items() if t.get("waits_for")],
+               "branches": "%s branches" % FX_CMD, "targets_set": fixed, "next": "ask-night" if ready else "nothing-ready"}
+        if zap:
+            res["ask_zap"] = {k: zap[k] for k in ("baseline", "why")}
+        if phones:
+            res["ask_phones"] = True
+        res["then"] = "%s schedule night <tickets> --base <repo>=<branch> --target <repo>=<branch>%s%s --yes" % (
+            FX_CMD, " --zap yes|no" if zap else "", " --phones cli|window" if phones else "")
+        out(res)
+        return
+    on = night_on(ctx)
+    bad = [k for k in keys if k not in ready and not (on and k in on["tickets"])]
+    if bad:
+        raise FxError("cannot start in the night: %s (not in the schedule, started already, or its earlier ticket is not "
+                      "merged)" % ", ".join(bad))
+    names = ctx.repo_names()
+    base, target = parse_bases(ctx, a.base, names), parse_bases(ctx, a.target, names, flag="--target")
+    missing = ["--base for %s" % n for n in names if not (base.get(n) or base.get("*"))]
+    missing += ["--target for %s" % n for n in names if not (target.get(n) or target.get("*") or fixed.get(n))]
+    missing += ["--zap"] * bool(zap and not a.zap) + ["--phones"] * bool(phones and not a.phones)
+    if missing:  # asked in the middle of the night, each of these would stop a ticket that is otherwise finished
+        raise FxError("the user has not said yet: %s. Ask before the night" % ", ".join(missing), code=3,
+                      extra={"next": "ask-night", "missing": missing})
+    for what, given in (("base", base), ("target", target)):
+        for n in names:
+            if given.get(n) or given.get("*"):
+                check_branch(ctx, given.get(n) or given.get("*"), what, n)
+    if not a.yes:
+        out({"ok": True, "next": "ask", "says": "nothing was recorded: the user has not said yes to these tickets tonight"})
+        return
+    with night_change(ctx) as n:
+        if not on:
+            n.update(schedule=cur["id"], at=now(), tickets=[], asleep=None, over=None)
+        n["tickets"] += [k for k in keys if k not in n["tickets"]]
+        for k in keys:
+            n["said"][k] = dict({"base": base, "target": target}, **{x: v for x, v in (("zap", a.zap), ("phones", a.phones)) if v})
+    if not cur.get("agreed"):
+        cur["agreed"] = now()
+        schedule_save(ctx, cur)
+    out({"ok": True, "tickets": night_load(ctx)["tickets"], "next": "work", "then": "%s schedule work" % FX_CMD})
+
+
+def schedule_sleep(ctx, a):
+    """The person goes to bed: from now on nothing is asked, only parked."""
+    on = night_on(ctx)
+    if not on:
+        raise FxError("no night was set up: fx schedule night", code=3, extra={"next": "ask-night"})
+    with night_change(ctx) as n:
+        n["asleep"] = now()
+    asking = night_asking(ctx, on)
+    out({"ok": True, "tickets": on["tickets"], "parked": on["parked"], "may_still_ask": asking, "next": "work",
+         "then": "%s schedule work" % FX_CMD})
+
+
+def schedule_morning(ctx, a):
+    """The person is back: the night is over, and what waits for them."""
+    n = night_load(ctx)
+    if not n["tickets"] or n.get("over"):
+        raise FxError("no night is running here", code=3, extra={"next": "work"})
+    with night_change(ctx) as n:
+        n["over"], n["asleep"] = now(), None
+    schedule_work(ctx, a, {"tickets": n["tickets"], "since": n.get("at"), "until": n["over"]})
+
+
+def schedule_turn(ctx, a):
+    """A ticket's own session, before it builds: wait until fewer than sessions.side_by_side tickets of the night are being
+    built. Any other ticket goes on at once."""
+    key = "".join(a.arg[:1]).upper()
+    if not key:
+        raise FxError("name the ticket: fx schedule turn <KEY>")
+    end = time.time() + SCHEDULE_WATCH_HOURS * 3600
+    while True:
+        with night_change(ctx) as n:
+            n["parked"].pop(key, None)  # it goes on: what it asked was answered
+            live, rows = claude_sessions(), background_rows(ctx)
+            n["turns"] = {k: at for k, at in n["turns"].items() if night_holds(ctx, n, k, live, rows)}
+            others = [k for k in n["turns"] if k != key]
+            go = key not in n["tickets"] or key in n["turns"] or len(others) < side_by_side(ctx) and (
+                not others or not machine_full())  # with nothing being built, nothing would ever make room
+            if go and key in n["tickets"]:
+                n["turns"].setdefault(key, now())
+        if go:
+            out({"ok": True, "ticket": key, "next": "go"})
+            return
+        if time.time() >= end:
+            raise FxError("%s still waits for its turn behind %s" % (key, ", ".join(others)), code=75, extra={"next": "wait"})
+        keep_awake()
+        time.sleep(NIGHT_POLL_SEC)
+
+
+def schedule_park(ctx, a):
+    """A ticket's own session has to ask something: the question is kept for the morning and the turn goes to another."""
+    key, question = "".join(a.arg[:1]).upper(), " ".join(a.arg[1:]).strip()
+    if not key or not question:
+        raise FxError("fx schedule park <KEY> \"<the question, its options and the one you recommend>\"")
+    with night_change(ctx) as n:
+        n["parked"][key] = {"question": question, "at": now()}
+        n["turns"].pop(key, None)
+    out({"ok": True, "ticket": key, "asleep": bool(n.get("asleep")), "next": "tell-coordinator",
+         "then": "after the answer: %s schedule turn %s" % (FX_CMD, key)})
+
+
+def schedule_work(ctx, a, morning=None):
     """What the coordinator does now: the tickets to open, the merged ones to follow up, and what waits for the person."""
     cur = schedule_current(ctx)
     if a.yes and not cur.get("agreed"):
@@ -17096,6 +17321,13 @@ def schedule_work(ctx, a):
     busy, told = at("working", "stopped", "review"), cur.get("followed_up") or {}
     # one place is one ticket until its merge, so a day of slow merges does not pile up merge requests
     first = [t["key"] for t in at("todo") if not t.get("waits_for")][:max(0, side_by_side(ctx) - len(busy))]
+    night = night_on(ctx)
+    if night:  # all of them at once, so that each asks before the night; the building takes turns (fx schedule turn)
+        first = [t["key"] for t in at("todo") if not t.get("waits_for") and t["key"] in night["tickets"]]
+    full = machine_full() if first or at("stopped") else None
+    if full:
+        base["held"] = {"why": full, "tickets": [t["key"] for t in at("stopped")] + first}
+        first = []
     merged = [{"key": t["key"], "command": "%s merged %s" % (FX_CMD, t["job"])} for t in at("merged")
               if t.get("job") and t["key"] not in told]
     base.update(merged=merged, open=first, working=[few(t, "key", "job") for t in at("working")],
@@ -17108,9 +17340,16 @@ def schedule_work(ctx, a):
     if first:
         base["command"] = opening(first)
     base["next"] = "follow-up" if merged else "open" if first else "finished" if res["finished"] == res["tickets"] else \
-        "wait" if busy else "decide"
+        "wait" if busy or full or night and night.get("asleep") else "decide"
+    parked = [dict(v, key=k) for k, v in night_load(ctx)["parked"].items() if state.get(k) in ("working", "stopped")]
+    if parked:
+        base["parked"] = parked
+    if night:
+        base["night"] = {"asleep": bool(night.get("asleep")), "may_still_ask": night_asking(ctx, night)}
+    if morning:
+        base["night_was"] = morning
     if base["next"] == "wait":
-        base["watch"] = "%s schedule watch" % FX_CMD
+        base["watch"] = "%s schedule watch%s" % (FX_CMD, " --room" if full else "")
     out(base)
 
 
@@ -17124,8 +17363,13 @@ def schedule_refetch(ctx):
 
 def schedule_watch(ctx, a):
     """Wait, for the session that runs this in the background, until a ticket of the schedule is somewhere else than fx
-    schedule work last saw it: its merge request is there, merged or closed, or its session is gone. Reads only."""
+    schedule work last saw it: its merge request is there, merged or closed, or its session is gone; with --room also until
+    the machine has room for the ticket it held back. Reads only."""
     end = time.time() + SCHEDULE_WATCH_HOURS * 3600
+    night = night_on(ctx)
+    asking = bool(night and not night.get("asleep") and night_asking(ctx, night))
+    if night:
+        keep_awake()  # nothing of fx may be running while the sessions think, and a sleeping machine does no work
     try:
         seen = json.loads(read(schedule_current_path(ctx, "seen.json"), "") or "{}")
     except ValueError:
@@ -17135,8 +17379,11 @@ def schedule_watch(ctx, a):
         # what is over stays over: the host is not asked about it again
         state = schedule_now(ctx, cur, {k: s for k, s in seen.items() if s in SCHEDULE_OVER})
         changed = [{"key": k, "was": seen.get(k), "now": s} for k, s in state.items() if s not in (seen.get(k), "working")]
-        if changed or not cur.get("agreed") or time.time() >= end:
-            out({"ok": True, "changed": changed, "next": "work" if cur.get("agreed") else "stopped",
+        room = bool(a.room) and not machine_full()
+        night = night_on(ctx) if asking else None
+        answered = bool(night) and not night_asking(ctx, night)  # the last question of the evening is behind the person
+        if changed or room or answered or not cur.get("agreed") or time.time() >= end:
+            out({"ok": True, "changed": changed, "room": room, "all_answered": answered, "next": "work" if cur.get("agreed") else "stopped",
                  "then": "%s schedule work" % FX_CMD})
             return
         seen = state  # a rework puts a ticket back to working: its next merge request is news again
@@ -17522,17 +17769,57 @@ def background_state(ctx, row, live):
     return "open" if there or time.time() - row.get("at", 0) < 120 else "over"
 
 
-def session_prompt(command, coordinator, review):
+def session_prompt(command, coordinator, review, more=""):
     """What a background session is told first: its command, and that a person is reached through the coordinator."""
     return ("%s --coordinator %s\n\nThis is a background session: nobody looks at it. The user talks to the session \"%s\" (the "
             "coordinator). Before anything else read \"In a ticket's own session\" in coordinate.md of the skill's folder. In "
             "short: never open a question dialog; send each question, each blocker and %s to the coordinator with "
             "SendMessage, then end your turn and wait for its answer." % (
                 command, shlex.quote(coordinator), coordinator,
-                "the review's findings" if review else "each merge request"))
+                "the review's findings" if review else "each merge request")) + more
 
 
-def session_background(ctx, command, name, coordinator, review):
+def machine_full():
+    """Why no session for another ticket starts on this machine now, or None. side_by_side is one factory's number; this is
+    the whole machine: the system says memory is short, or a step of any factory already waits in the line for room, so
+    one more ticket would only wait too. What a step needs is not asked here: each step takes its own place."""
+    fake = os.environ.get("FACTORY_FAKE_MACHINE")
+    host = meter_fake(fake, {})["host"] if fake else meter_host()
+    cfg = ledger_settings()
+    # "short" alone is not enough: macOS says it for hours with a third of the memory still to be had. It counts once what
+    # is left would not hold the reserve and one more step (as in place_fits, where small steps still start then).
+    tight = host["avail_mb"] < host["total_mb"] * (cfg["reserve_host"] + cfg["first_guess"]["host_mb"])
+    if host["pressure"] >= 2 or host["pressure"] == 1 and (
+            cfg["pressure"] == "strict" or cfg["pressure"] == "small" and tight):
+        most = ", ".join("%s %d MB" % (p["program"], p["memory_mb"]) for p in ([] if fake else biggest_programs(3)))
+        return "the system says memory is %s, %d of %d MB to be had%s" % (
+            PRESSURE_WORDS[host["pressure"]], host["avail_mb"], host["total_mb"], "; what uses most: " + most if most else "")
+    with ledger_lock():
+        st = ledger_load()
+        ledger_reap(st)
+        ledger_save(st)
+    taken = {k for l in st["leases"].values() for k in l.get("exclusive") or []}
+    for q in sorted(st["queue"], key=lambda q: q["seq"]):
+        waited = time.time() - (q.get("enqueued") or time.time())
+        # every step stands in the line while the machine is measured, some seconds; one that waits for a name (a lane, for
+        # hours) does not wait for the machine
+        if waited >= 30 and needs_room(q) and not taken & set(q.get("exclusive") or []):
+            return "%s of %s has waited %d min for room on this machine%s" % (
+                q["kind"], q.get("job") or q.get("name") or "another step", waited / 60, ": " + q["why"] if q.get("why") else "")
+    return None
+
+
+def session_wait_room(ctx):
+    """For a coordinator, in the background: end when the machine has room for another ticket. Costs no tokens."""
+    end = time.time() + SCHEDULE_WATCH_HOURS * 3600
+    why = machine_full()
+    while why and time.time() < end:
+        time.sleep(SCHEDULE_WATCH_SEC)
+        why = machine_full()
+    out({"ok": True, "room": not why, "why_not": why, "next": "open the tickets that waited" if not why else "tell"})
+
+
+def session_background(ctx, command, name, coordinator, review, more=""):
     """(id or None, what went wrong or None): one background session in the factory folder, started with the command."""
     claude = claude_program()
     if not claude:
@@ -17543,7 +17830,7 @@ def session_background(ctx, command, name, coordinator, review):
     env = {k: v for k, v in os.environ.items() if k == "CLAUDE_CONFIG_DIR" or not re.match(
         r"CLAUDE|VSCODE_|AI_AGENT|ELECTRON_", k)}  # what belongs to this session must not reach the new one
     try:
-        p = run([claude, "--bg", "-n", name, "--permission-mode", mode, session_prompt(command, coordinator, review)],
+        p = run([claude, "--bg", "-n", name, "--permission-mode", mode, session_prompt(command, coordinator, review, more)],
                 cwd=ctx.factory, check=False, env=env, timeout=120)
     except (OSError, subprocess.TimeoutExpired, FxError) as e:
         return None, str(e)
@@ -17580,12 +17867,16 @@ def session_open_background(ctx, a, refs):
         rows = background_rows(ctx)
         on = [r for r in rows if background_state(ctx, r, live) == "open"]
         most, jobs = side_by_side(ctx), len([r for r in on if not r.get("review")])
+        new = [ref for ref in refs if not any(r.get("ref") == ref and not r.get("review") for r in on)]
+        tonight = (night_on(ctx) or {}).get("tickets") or []  # they take turns when they build, not when they open
+        # a review holds up a merge, which is what makes room: it starts, and its own steps wait in the line
+        full = machine_full() if new and not a.review and not a.anyway and (jobs < most or set(new) & set(tonight)) else None
         for ref in refs:
             old = next((r for r in on if r.get("ref") == ref and bool(r.get("review")) == bool(a.review)), None)
             if old:
                 there.append(dict(old, attach="%s attach %s" % (show, shlex.quote(str(old.get("id") or old["name"])))))
                 continue
-            if failed or (not a.review and jobs >= most):
+            if failed or full or (not a.review and jobs >= most and ref not in tonight):
                 left.append(ref)
                 continue
             command = session_command([ref], False, a.best_of, a.review)
@@ -17598,7 +17889,8 @@ def session_open_background(ctx, a, refs):
                     pass
             name = " ".join([ctx.c("project.name") or os.path.basename(ctx.factory)] + (["review"] if a.review else []) + [
                 ref.rstrip("/").rsplit("/", 1)[-1]])[:80]
-            sid, failed = session_background(ctx, command, name, coordinator, a.review)
+            sid, failed = session_background(ctx, command, name, coordinator, a.review,
+                                             "" if a.review else night_words(ctx, ref))
             if failed:
                 left.append(ref)
                 continue
@@ -17612,9 +17904,10 @@ def session_open_background(ctx, a, refs):
         raise FxError("the background session of %s did not start: %s" % (left[0], failed), code=3,
                       extra={"next": "tell", "not_opened": left})
     out({"ok": True, "opened": "background" if opened else None, "sessions": opened, "already_open": there,
-         "not_opened": left, "why_not": failed or ("%d tickets run side by side already (sessions.side_by_side)" % most
+         "not_opened": left, "why_not": failed or full or ("%d tickets run side by side already (sessions.side_by_side)" % most
                                                    if left else None),
-         "coordinator": coordinator, "next": "started" if opened else "wait"})
+         "coordinator": coordinator, "next": "started" if opened else "wait",
+         **({"wait_room": "%s session wait-room" % FX_CMD} if full and left else {})})
 
 
 def session_list(ctx):
@@ -17640,6 +17933,9 @@ def cmd_session(ctx, a):
         return
     if a.action == "list":
         session_list(ctx)
+        return
+    if a.action == "wait-room":
+        session_wait_room(ctx)
         return
     refs = [r for x in a.refs for r in x.split(",") if r]
     refs = [r if r.startswith("http") else r.upper() for r in refs]
@@ -35444,7 +35740,7 @@ def pr_targets(ctx, job, values):
         t = given.get(n) or given.get("*")
         if t:
             check_branch(ctx, t, "target", n)
-        targets[n] = t or pr_target_set(ctx, n) or e.get("target_branch") or e["base_branch"]
+        targets[n] = t or night_said(ctx, job.get("issue_key"), "target", n) or pr_target_set(ctx, n) or e.get("target_branch") or e["base_branch"]
     return targets
 
 
@@ -37993,7 +38289,8 @@ def build_parser():
     s.set_defaults(fn=cmd_audit_import)
     s = sub.add_parser("session", help="open a new chat session, on the person's yes: for tickets past the 3 "
                        "jobs of this one, or for a review")
-    s.add_argument("action", choices=["open", "list", "allow-background"], help="list: the background sessions; "
+    s.add_argument("action", choices=["open", "list", "allow-background", "wait-room"], help="list: the background "
+                   "sessions; wait-room: end when the machine has room for another ticket; "
                    "allow-background: let them write in this factory's folder, on the person's yes")
     s.add_argument("refs", nargs="*", help="the tickets, by key or Jira link, space or comma separated; none: an "
                    "empty session")
@@ -38007,6 +38304,8 @@ def build_parser():
     how.add_argument("--remote", action="store_true", help="in a terminal with Remote Control on: it starts at once and is "
                      "answered from the phone or claude.ai/code (neither: sessions.open in factory.json, else a tab)")
     s.add_argument("--best-of", type=int, default=0, help="passed on to the new session's command")
+    s.add_argument("--anyway", action="store_true", help="--background: also when the machine is short of room, on the "
+                   "person's word")
     s.add_argument("--coordinator", help="--background: the session it reports to, by name (default: this one)")
     s.set_defaults(fn=cmd_session)
     s = sub.add_parser("merged", help="a job's pull requests are merged: which running jobs of the same repositories must "
@@ -38018,8 +38317,11 @@ def build_parser():
     s.add_argument("job")
     s.set_defaults(fn=cmd_take_base)
     s = sub.add_parser("schedule", help="suggest which of your own open Jira tickets to do on which day")
-    s.add_argument("action", choices=["new", "check", "show", "next", "done", "work", "watch", "stop"],
-                   help="work: what to open and follow up now, once the person said yes (--yes); watch: wait until a pull "
+    s.add_argument("action", choices=["new", "check", "show", "next", "done", "work", "watch", "stop", "night", "sleep",
+                                      "morning", "turn", "park"],
+                   help="night: what to ask before a night, then its tickets with the answers; sleep: the person goes to bed; "
+                   "morning: they are back; turn <KEY>: a ticket of the night waits here before it builds; park <KEY> "
+                   "<question>: it waits for an answer; work: what to open and follow up now, once the person said yes (--yes); watch: wait until a pull "
                    "request of it moves; stop: start no other ticket; new <time>: find the tickets, "
                    "write the agent's prompt; check <id>: check what the agent proposed and save it; show: how far the "
                    "saved one is; next: the tickets to run now; done <KEYS>: finished without a job here")
@@ -38029,6 +38331,11 @@ def build_parser():
     s.add_argument("--projects", metavar="A,B", help="only these Jira projects")
     s.add_argument("--language", help="the language the person writes in, when factory.json names none")
     s.add_argument("--yes", action="store_true", help="work: the person said yes to working through this schedule")
+    s.add_argument("--base", action="append", metavar="[REPO=]BRANCH", help="night: where the code comes from")
+    s.add_argument("--target", action="append", metavar="[REPO=]BRANCH", help="night: where the merge requests go")
+    s.add_argument("--zap", choices=["yes", "no"], help="night: ZAP in the gates of these tickets")
+    s.add_argument("--phones", choices=["cli", "window"], help="night: a mobile app's virtual phones")
+    s.add_argument("--room", action="store_true", help="watch: also end when the machine has room for another ticket")
     s.set_defaults(fn=cmd_schedule)
     s = sub.add_parser("review", help="review a colleague's merge request against its Jira ticket")
     s.add_argument("action", choices=["list", "status", "start", "ctx", "scan", "result", "draft", "post", "close", "repos",

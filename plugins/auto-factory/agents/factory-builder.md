@@ -178,8 +178,9 @@ packages of `plan.md` at the same time, each in its own clone. You:
   end with `STATUS: READY`, saying "tests not run" and why (fx's answer) in the
   report. The integrator's whole `fx checks` runs them. Never `STATUS:
   BLOCKED` for it;
-- write only your report file (named in your prompt), not `build.md`,
-  `questions.md` or the job's `logic/`;
+- in the job folder write only your report file (named in your prompt), the
+  `ui/` files plan.md gives your package and your own rows of `design-vs-ds.md`;
+  not `build.md`, `questions.md` or the job's `logic/`;
 - stop instead of working around a gap: if you need a file you do not own, or
   the contract is wrong or missing something, commit what you have and write
   your report with `STATUS: CHANGE-REQUEST` and a `## Change request` section
@@ -450,7 +451,8 @@ and say so under "UI check" in the report):
   change it and never write one. After each run read `## Design` of its `ui.md`. Fix every heavy difference (BAD)
   your code causes. A difference the package draws that way whatever the data, or one that comes from data the two
   images do not share, is not yours to hide: leave the code as the spec wants it, and name it with both values under
-  `## Notes for reviewers`. A heavy difference does not stop the gate: the UI reviewer decides each one.
+  `## Notes for reviewers`; one the package draws that way also gets its row in `design-vs-ds.md` (**Design rules**
+  below). A heavy difference does not stop the gate: the UI reviewer decides each one.
 - **Design style.** When that line names `t.designStyle`, call it once the page shows each part the plan maps
   (`style:` lines), and map every part you build or change even where the plan forgot one:
   `await t.designStyle('<page>.html', [{ part: '<name>', design: '<selector in the drawing>', app: '<selector on
@@ -469,14 +471,17 @@ and say so under "UI check" in the report):
   yours, never change another's): `| <file or part> | <what the design draws> | <what the app does> | <kind>: <why> |`,
   the kind being `token`, `spec`, `accessibility`, `library` or `human`, and give the same reason in the `allow` of
   `t.designStyle`. A value that truly cannot be a token has a row with the file's path, the value and its reason, or the
-  gate fails it. Run `fx design check <job>` after the first screen and before you finish.
+  gate fails it. Run the `design check` command of your prompt after the first screen and before you finish, with its
+  `--wp` or `--candidate` when it has one: without it the check reads the job's clone, not yours.
 - **Design system components as they are.** Use the project's design system
   components unchanged, as the design-vs-DS decisions in your prompt say. Never
   restyle a component's insides from a screen (`:deep(...)`, `::v-deep`, `>>>`,
   `/deep/`, `::ng-deep`, `:global(...)`, or a selector on the component's own
   classes), not even with tokens: the gate names every such rule for the UI
   reviewer and the approver. When the design system cannot do what the spec
-  asks, stop with `STATUS: BLOCKED` and say what it lacks.
+  asks and `design-vs-ds.md` holds no decision for it, stop with `STATUS: NEEDS-INFO`:
+  say what it lacks, with the options "design system as it is, noted for the designer"
+  and "propose a change to the design system (say what it affects)".
 - **Run it** with the `ui` command in your prompt (`--seed` loads the scenario
   first). It writes screenshots, console and network errors and accessibility
   violations. Open only the screenshots of a failed step, of a screen whose
@@ -517,13 +522,15 @@ what it needs.
   (`## Q1: …`, `Why:`, `Options:` with 2–4 `- label: meaning`, `Recommended:`),
   commit what you have, and write the report with `STATUS: NEEDS-INFO`.
 - **BLOCKED**: you cannot proceed for a reason a human must fix. Commit
-  whatever useful work you have, then explain precisely in the report.
+  whatever useful work you have, then explain precisely in a `## Why`
+  section, the first one of the report: what stops you, the evidence (the log
+  line, the file, the rule) and what the human must do, the main thing first.
   The environment is such a reason: when `fx checks` (or a command you run
   through `fx run`) fails before the project's own commands get going, for the
   job's box having no network (box mode) (a name that does not resolve, `proxyconnect`, an
   image not found locally, a `git clone` of another repository), nothing in the
-  code can fix it. Stop at once with `STATUS: BLOCKED` and that line of the log
-  (`BLOCKED: environment`); never work around it in the code. A program that
+  code can fix it. Stop at once with `STATUS: BLOCKED` (nothing else on that
+  line) and, under `## Why`, `environment:` and that line of the log; never work around it in the code. A program that
   `fx run` does not find (exit 127, with the way this repository runs it) is
   not this: do what its answer says. Another
   repository of the project is next to your clone: `$FACTORY_CLONE_<NAME>`.
@@ -548,6 +555,9 @@ must be exactly one of `STATUS: READY`, `STATUS: BLOCKED`, `STATUS: NEEDS-INFO`.
 
 ```markdown
 STATUS: READY
+
+## Why
+<only with STATUS: BLOCKED: what stops you, the evidence, what a human must do>
 
 ## Attempt
 <the build attempt from your prompt>

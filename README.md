@@ -1331,6 +1331,23 @@ stay `opus` there. To have them on Sonnet too, set both to `"sonnet"`, commit an
 - The VM's memory: one box per job at once (and per candidate or package). Its 6 GB held three small web
   jobs at once with room to spare (above); since 3.13 you choose it, from what fx measured (below).
 
+### Upgrading to 3.30.0: work through the night, the machine is looked at first, and every question is a click
+
+- **`/auto-factory:schedule night`**: every question is asked before you go to bed, the branches first; the night builds,
+  tests and reviews; what still comes up waits for the morning while other tickets go on (**Commands**).
+- `/auto-factory:schedule` and `coordinate` open a session for another ticket only when the machine has room for it: not
+  while the system says memory is short and less than about a quarter of it is left, and not while a heavy step (checks, a gate, a setup) of any project on this machine
+  waits in the line. The ticket starts by itself once there is room. `sessions.side_by_side` (3) stays the most per factory.
+  Nothing to set up.
+- Whatever the factory needs from you is a question with options to click. It no longer ends with a command for you to type
+  before it goes on; what only you can do (open a merge request, a login) comes with **Done, go on** / **Later**.
+- The instructions were read again for models that follow them to the letter (Opus and Sonnet 5.6): places that
+  contradicted each other or `fx` are put right. What you may notice: a design system that cannot do what the ticket asks is
+  now a question to you instead of a blocked job; the approver runs its test in its turn on the machine; the session commits
+  what a review settled in `logic/` and `knowledge/` itself; the schedule sees the review of a merge request you opened by
+  hand, and says when none is possible (a draft, or not on GitLab). The models themselves need no setting: the factory names
+  them `opus` and `sonnet`.
+
 ### Upgrading to 3.29.0: the schedule works by itself, a coordinator, reviews handed to the builder, and two fixes
 
 - **One command for every day: `/auto-factory:schedule 1w`.** It plans your tickets and, once you say yes, works through
@@ -2016,6 +2033,7 @@ on this machine.
 ```
 /auto-factory:schedule 1w                       plan your Jira tickets (3d, 5d, 1w, 2w) and, on your yes, work through them
 /auto-factory:schedule                          how far it is; goes on with it, also in a new conversation
+/auto-factory:schedule night                    before you go to bed: asks everything first, then works through the night
 /auto-factory:schedule done PROJ-123            finished elsewhere, or not wanted any more
 /auto-factory:schedule stop                     start no further ticket; what runs goes on
 
@@ -2054,12 +2072,20 @@ How many a day comes from what this factory finished on a usual day; until it ha
 of 2 and says so.
 
 **On your yes it works through the plan by itself.** Each ticket runs in a background session, at most
-`sessions.side_by_side` (3) at a time; each merge request is reviewed in one of its own. Their questions come to the
+`sessions.side_by_side` (3) at a time and fewer while the machine is short of memory or its heavy steps already queue; each merge request is reviewed in one of its own. Their questions come to the
 conversation you typed the command in, one at a time. **You answer and you merge**; it never does either. When one is
 merged, the next ticket starts, never one whose earlier ticket is not merged yet. A merge request you have not merged
 keeps its place, so they do not pile up. The yes is for the tickets of that schedule only; a new schedule asks again.
 Close the conversation when you like: `/auto-factory:schedule` in a new one goes on from there. While it waits it looks at
 the pull requests every 2 minutes, which costs no tokens; nothing new starts while no conversation is open.
+
+**Over night.** `/auto-factory:schedule night` asks what it needs while you are still there: which tickets, for each
+repository the branch the code comes from and the one the merge requests go into, whether the gates run ZAP, and then what
+the tickets' specs ask (10 to 30 minutes). Then you can go to bed. At most 3 tickets are built at a time; a finished merge
+request does not keep its place in the night, so the next one starts. A question that still comes up is never answered for
+you: its ticket waits and another goes on. In the morning write anything: you get what is ready to merge and the open
+questions to click. A ticket that waits for another one's merge does not run in the night. Leave the machine on power with
+the lid open and the conversation open; when your Claude usage limit is reached, the work stops until it resets.
 
 The schedule is saved in `jobs/_schedules/` (`current.md` to read; yours alone, not in git), and a new one replaces it. How
 far each ticket is comes from its job and pull request. Without background sessions, `/auto-factory:code schedule next`

@@ -50,5 +50,6 @@ A limit already in the table keeps its row: fill its Env and Test value.
 
 ## Answer
 
-One line per limit and nothing else: `<parameter>: <ENV or MISSING> (<code citation>)`, or `none` when the module
+One line per limit, then, only when they apply, `outside: <a limit set outside the app, and where>` and `split: <the
+parts left, one per line>`; nothing else: `<parameter>: <ENV or MISSING> (<code citation>)`, or `none` when the module
 has no limit.

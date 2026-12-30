@@ -412,7 +412,7 @@
     "_doc_provider": "github, gitlab or empty (fx guesses it from the URL); a repository's entry may have its own pr.provider. create and the rest are the project's."
   },
   "sessions": {
-    "_doc": "A session drives at most 3 jobs; for the rest you are asked whether to open a new one, never without your yes. open is the way suggested first. tab: a Claude tab in VS Code with the command filled in, you press Enter. remote: a terminal with Claude Code's Remote Control on, which starts at once and is answered from your phone or claude.ai/code. print: only the command to paste. review: what happens after a merge request. ask: you are asked whether to open a session that reviews it. auto: it is opened without asking. side_by_side: how many tickets /auto-factory:code coordinate runs at once. background_mode: the permission mode of the sessions it opens (auto, acceptEdits or manual).",
+    "_doc": "A session drives at most 3 jobs; for the rest you are asked whether to open a new one, never without your yes. open is the way suggested first. tab: a Claude tab in VS Code with the command filled in, you press Enter. remote: a terminal with Claude Code's Remote Control on, which starts at once and is answered from your phone or claude.ai/code. print: only the command to paste. review: what happens after a merge request. ask: you are asked whether to open a session that reviews it. auto: it is opened without asking. side_by_side: how many tickets of this factory run at once at most (/auto-factory:schedule, coordinate); fewer when the machine is short of room. background_mode: the permission mode of the sessions it opens (auto, acceptEdits or manual).",
     "open": "tab",
     "review": "ask",
     "side_by_side": 3,

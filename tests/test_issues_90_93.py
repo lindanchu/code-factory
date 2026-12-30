@@ -290,6 +290,9 @@ class BackgroundTest(ProjectCase):
                                          "CLAUDE_CODE_SESSION_ID": "me", "CLAUDE_CONFIG_DIR": os.path.join(self.tmp, "cc")})
         p.start()
         self.addCleanup(p.stop)
+        p = mock.patch.object(fx, "machine_full", return_value=None)  # never this machine's real load
+        self.full = p.start()
+        self.addCleanup(p.stop)
 
     def started(self):
         return [json.loads(x) for x in slurp(self.log).splitlines()] if os.path.exists(self.log) else []
@@ -325,6 +328,23 @@ class BackgroundTest(ProjectCase):
         res = self.ok("session", "open", "SHOP-4", "--review", "--background", "--yes")  # a review is no job: no limit
         self.assertEqual(res["sessions"][0]["name"], "shop review SHOP-4")
         self.assertEqual(self.ok("session", "list")["running"], 2)
+
+    def test_no_other_ticket_while_the_machine_is_short_of_room(self):
+        self.ok("session", "allow-background", "--yes")
+        self.ok("session", "open", "SHOP-4", "--background", "--yes")
+        self.full.return_value = "the system says memory is short"
+        res = self.ok("session", "open", "SHOP-4,SHOP-5", "--background", "--yes")
+        self.assertEqual((res["next"], res["not_opened"], len(res["already_open"])), ("wait", ["SHOP-5"], 1))
+        self.assertIn("memory is short", res["why_not"])
+        self.assertTrue(res["wait_room"].endswith("session wait-room"))
+        res = self.ok("session", "open", "SHOP-4", "--review", "--background", "--yes")  # it is what makes room
+        self.assertEqual((res["next"], len(self.started())), ("started", 2))
+        self.assertEqual(self.ok("session", "open", "SHOP-5", "--background", "--yes", "--anyway")["next"], "started")
+        waits = []
+        with mock.patch.object(fx.time, "sleep", lambda s: waits.append(s) or len(waits) < 2 or
+                               setattr(self.full, "return_value", None)):
+            self.assertTrue(self.ok("session", "wait-room")["room"])
+        self.assertEqual(waits, [fx.SCHEDULE_WATCH_SEC] * 2)
 
     def test_a_mode_that_checks_nothing_is_refused(self):
         self.ok("session", "allow-background", "--yes")

@@ -1,4 +1,4 @@
-### `/auto-factory:schedule [<time> | done <KEYS> | stop]`
+### `/auto-factory:schedule [<time> | night | done <KEYS> | stop]`
 
 The user's day-to-day command: it finds their tickets, plans them, and works through the plan. They answer questions and
 merge; they do not type `/auto-factory:code` or `/auto-factory:review` for it. `${CLAUDE_SKILL_DIR}` here is the folder of this
@@ -13,6 +13,7 @@ the plan, and no ticket starts before the user said yes to it.
 | a time (`3d`, `5d`, `1w`, `2w`: working days) | **A new schedule** |
 | nothing | **Where it stands** |
 | `done <KEYS>` | tickets finished elsewhere, or not wanted any more, only when the user says so: `python3 ${CLAUDE_SKILL_DIR}/fx schedule done <KEYS>` (a merged job is seen by itself), then **Working through it** when it was agreed |
+| `night`, or they say it should run while they sleep or are away | **The night**, below |
 | `stop` | `python3 ${CLAUDE_SKILL_DIR}/fx schedule stop`: no further ticket starts; what runs goes on |
 | `next` | **In this session**, below |
 
@@ -40,7 +41,7 @@ again with the flag, or tell the agent what they said in one more line of its pr
 
 `python3 ${CLAUDE_SKILL_DIR}/fx schedule show`; show `days` as a table (day, date, ticket, state: `todo`, `working`, `review` is
 a merge request waiting to be merged, `merged`, `done`, `closed`, `rejected`; `waits_for`), `finished` of `tickets`, and what
-comes next. `next: ask-time` (exit code 3): nothing is saved yet; ask for a time and make one. Otherwise go on with
+comes next. `next: ask-time` (exit code 3): nothing is saved yet; ask for a time (3d / 5d / 1w / 2w) and make one. Otherwise go on with
 **Working through it**.
 
 ## Working through it
@@ -66,12 +67,21 @@ the schedule deciding which ticket comes next (its steps 3 and 4 are the ones be
      itself when a merge request is opened, merged or closed, or a session is gone, and costs nothing meanwhile. When it
      ends, or a session's message comes, deal with that first and then start again at step 2.
 
+   `held` (whatever `next` says): these `tickets` could start, but the machine is short of room now (`why`: memory, or a
+   heavy step already waits in the line). Tell the user in one line, once; `watch` ends when there is room and they start
+   then. Memory short because of other programs: name them, closing some helps. Only when the user says to start all the
+   same: `fx session open <KEYS> --background --yes --anyway`.
+
    `stopped` (whatever `next` says): that ticket's session is gone and its job is not finished. Run its `command` once, which
-   goes on with the job; the same ticket a second time: tell the user instead.
+   goes on with the job (not while it is in `held`); the same ticket a second time: tell the user instead.
 3. **Each of `not_merged_yet`**, by its `review`:
-   - `open-first`: the user opens the merge request themselves; give them the link.
+   - `open-first`: the user opens the merge request themselves: give them the link and ask **Done, go on** / **Later**. On
+     Done open the review yourself, as for `needed`. fx sees a merge request opened by hand only through its review: do not
+     ask twice for one.
+   - `none`: no independent review can read it (`review_why`: a draft, or not on GitLab). Give the user the link and say so.
    - `needed`: nobody reviewed the commit that is on it now. Open the review without asking (coordinate.md, **A merge
-     request**), unless you already did for this commit.
+     request**), unless you already did for this commit. `not_reviewed` names repositories that
+     are not on GitLab: say that nobody reviewed those.
    - `running`: nothing.
    - `done`: with nothing left to fix, the user has the link and merges it; findings they chose to fix are with the ticket's
      session. Remind them once when a merge is all that holds up the next ticket, not every time.
@@ -80,6 +90,38 @@ the schedule deciding which ticket comes next (its steps 3 and 4 are the ones be
    now and to send again what still waits for an answer.
 
 A ticket the user names that is not in the schedule: open it the same way (coordinate.md, step 3); it takes a place too.
+
+## The night
+
+Nobody answers and nobody merges for hours. So **everything is asked before**, and only what comes up later waits for the
+morning. All of it with AskUserQuestion; the branches come first, because a merge request without its target branch would
+stop at the very end, with the work done.
+
+1. `python3 ${CLAUDE_SKILL_DIR}/fx schedule night`. `ask-time`: make a schedule first. `nothing-ready`: say what each ticket
+   of `waits_for_a_merge` waits for. Otherwise ask, in this order:
+   1. **Which tickets**: `suggest` (Recommended; say `suggest_from`, a guess is called a guess) / all of `tickets` / fewer.
+      Tickets of `waits_for_a_merge` cannot run tonight: say so in one line.
+   2. **The branches**, from the `branches` command: per repository one question where the code comes from and one which
+      branch the merge requests go into (not for a repository in `targets_set`). Once for all tickets of the night; a ticket
+      that needs others: ask for it alone and run `then` for it apart.
+   3. `ask_zap`: whether the gates run ZAP tonight: run it / do not run it, with its `why`; neither recommended, it is the
+      user's call. `ask_phones`: command line or window.
+2. Run `then` with the answers. `missing`: ask that too. Then **Working through it** from step 1 (its yes is given): every
+   ticket of the night opens at once, reads its issue and asks. Say it takes about 10 to 30 minutes until the last question,
+   and that the user should stay that long. Bring the questions one at a time, as they come.
+3. `watch` ends with `all_answered`, or `work` says `night.may_still_ask` is empty: tell the user everything is answered and
+   ask: **good night** / not yet. On good night, or as soon as they say they go: `python3 ${CLAUDE_SKILL_DIR}/fx schedule sleep`, then
+   `fx schedule work` and its `watch`. With `may_still_ask` not empty, say which tickets may stop at a question. Tell them once: leave
+   the machine on power with the lid open (fx keeps it from falling asleep, a closed lid does not), leave this conversation
+   open, and a Claude usage limit reached in the night stops the work until it resets.
+4. **While they sleep** (`night.asleep`): no dialog at all, here neither: it would hold up every message until the morning. A
+   question or a decision that reaches you is kept (`fx schedule park` did it, or the review holds it): answer nothing for
+   the user, start nothing in its place yourself, end your turn. Go on as in **Working through it**: merge requests get
+   their reviews by themselves (`open-first` waits for the morning), a `stopped` session its command once. Findings wait for the morning.
+5. **The morning**: at the user's first message, whatever it says, `python3 ${CLAUDE_SKILL_DIR}/fx schedule morning`. Give the report
+   first, short: merge requests ready to merge with their links, those with findings to decide, tickets that wait for an
+   answer (`parked`), what is still being built, what went wrong. Then ask, one at a time: the `parked` questions, then the
+   findings. Send each answer to its session. The day goes on as before the night.
 
 ## In this session
 
@@ -92,4 +134,4 @@ Without background sessions, bit by bit and by hand. Read `${CLAUDE_SKILL_DIR}/S
   (`working`: `/auto-factory:code resume <KEY>`), decide (`closed`, `rejected`), or the tickets it waits for.
 - `next: finished`: all done; offer a new schedule.
 
-When such a job is handed off, end its report with one line: `/auto-factory:code schedule next` goes on.
+When such a job is handed off, ask whether to go on with the next tickets of the schedule now.

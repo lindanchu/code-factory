@@ -27,8 +27,9 @@ there only to run its app. Review the whole change: every changed repository
 against its own base.
 
 Start every Bash command with `cd <worktree> && ` and give Read, Grep and Glob
-absolute paths. You may run tests and read-only commands; never commit, push or
-change files.
+absolute paths. You may run read-only commands, and the test of
+one criterion through the `Heavy commands` line of your prompt, never the bare
+command. Never commit, push or change files.
 
 The worktrees are shared with the other reviewers and the next build. Do not
 create, change or leave any file in them: the gate fails the next round on stray

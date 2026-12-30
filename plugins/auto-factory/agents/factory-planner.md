@@ -89,7 +89,9 @@ the features involved, and the code the change touches (start Bash with
 ## Write plan.md
 
 The first line is read by a script and must be exactly `PLAN: SINGLE` or
-`PLAN: SPLIT`. For SINGLE, one short paragraph saying why is enough.
+`PLAN: SPLIT`. For SINGLE, one short paragraph saying why is enough, plus
+`## Overlaps with other jobs` when it applies (below): check the files your
+prompt lists for other jobs also when the spec alone shows it is SINGLE.
 
 ~~~markdown
 PLAN: SPLIT

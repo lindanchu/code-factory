@@ -2038,7 +2038,7 @@ class ScriptTest(unittest.TestCase):
             self.assertEqual(json.load(f)["version"], v)
         with open(os.path.join(ROOT, "plugins", "auto-factory", "skills", "code", "shared", "VERSION")) as f:
             self.assertEqual(f.read().strip(), v)  # the two skills ship together
-        self.assertEqual(v, "3.29.0")
+        self.assertEqual(v, "3.30.0")
 
     def test_three_commands(self):
         """/auto-factory:schedule, /auto-factory:code and /auto-factory:review (no auto test here): a plugin skill's command is
@@ -2064,6 +2064,9 @@ class ScriptTest(unittest.TestCase):
         for part in ("Where things live", "Ground rules"):
             self.assertIn("**%s**" % part, heads["schedule"])
             self.assertIn("\n## %s" % part, heads["code"])
+        # one rule for every question, in the part each command reads
+        rules = heads["code"].split("\n## Ground rules", 1)[1].split("\n## ", 1)[0]
+        self.assertIn("a question they answer with a click", rules)
         # the review follows the code command's own rules, from the file next to it
         self.assertIn("${CLAUDE_SKILL_DIR}/../code/SKILL.md", heads["review"])
         self.assertIn("`review $ARGUMENTS`", heads["review"])

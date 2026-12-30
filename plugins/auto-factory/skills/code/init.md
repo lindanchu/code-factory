@@ -751,7 +751,7 @@ asking one thing at a time what the code does not show:
   uses beyond window, app, os, opener, notification and log (dialog, fs, store, http, sql...), each answer shaped like
   the Rust one. When it does not exist yet, the first builder whose screens call the Rust side writes it.
 - `viewports`: the window sizes to check, when not only the main window's size in `tauri.conf.json`.
-- `checks.sh` runs `cargo test` (and `cargo clippy` when the team uses it) in that folder, for the Rust side.
+- The repository's `checks/<repo>.sh` runs `cargo test` (and `cargo clippy` when the team uses it) in that folder, for the Rust side.
 - The real app (recommended): `build.windows`, the project's command that builds it on Windows from the root of the
   code (run by cmd.exe in a copy of the job's code on Windows that keeps node_modules and Rust's target between
   builds), for example `npm ci && npm run tauri build -- --debug --no-bundle` (a debug build without an installer is
