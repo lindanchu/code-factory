@@ -303,7 +303,7 @@ class NoWayAroundTest(unittest.TestCase):
         for name in ("gate_round_one", "gate_round_repos"):
             self.assertNotIn('login_shell(rc_, app_fill(rc_.c("e2e")', body(name))
             self.assertNotIn('login_shell(ctx, app_fill(ctx.c("e2e")', body(name))
-        for name in ("checks_execute", "run_seed"):
+        for name in ("checks_run_now", "run_seed"):
             b = body(name)
             self.assertLess(b.index("job_box_of("), b.index('run(["bash"'), name)
         run_ = body("cmd_run")

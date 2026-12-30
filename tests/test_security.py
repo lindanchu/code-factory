@@ -2038,10 +2038,10 @@ class ScriptTest(unittest.TestCase):
             self.assertEqual(json.load(f)["version"], v)
         with open(os.path.join(ROOT, "plugins", "auto-factory", "skills", "code", "shared", "VERSION")) as f:
             self.assertEqual(f.read().strip(), v)  # the two skills ship together
-        self.assertEqual(v, "3.28.0")
+        self.assertEqual(v, "3.29.0")
 
     def test_three_commands(self):
-        """/auto-factory:code and /auto-factory:review (no auto test here): a plugin skill's command is
+        """/auto-factory:schedule, /auto-factory:code and /auto-factory:review (no auto test here): a plugin skill's command is
         <plugin>:<skill>, and its folder carries the same name as its frontmatter."""
         plugin = os.path.join(ROOT, "plugins", "auto-factory")
         with open(os.path.join(plugin, ".claude-plugin", "plugin.json")) as f:
@@ -2055,7 +2055,15 @@ class ScriptTest(unittest.TestCase):
                 text = f.read()
             self.assertTrue(text.startswith("---\nname: %s\n" % name), name)  # install.sh renames line 2
             heads[name] = text
-        self.assertEqual(sorted(heads), ["code", "review"])
+        self.assertEqual(sorted(heads), ["code", "review", "schedule"])
+        # the schedule reads only what it needs of the code command's folder, and those files are there
+        for name in ("plan.md", "coordinate.md"):
+            self.assertIn("`%s`" % name, heads["schedule"])
+            self.assertTrue(os.path.isfile(os.path.join(plugin, "skills", "code", name)))
+        self.assertIn("`${CLAUDE_SKILL_DIR}/plan.md`", heads["code"])
+        for part in ("Where things live", "Ground rules"):
+            self.assertIn("**%s**" % part, heads["schedule"])
+            self.assertIn("\n## %s" % part, heads["code"])
         # the review follows the code command's own rules, from the file next to it
         self.assertIn("${CLAUDE_SKILL_DIR}/../code/SKILL.md", heads["review"])
         self.assertIn("`review $ARGUMENTS`", heads["review"])

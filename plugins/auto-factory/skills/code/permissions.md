@@ -139,7 +139,12 @@ The gate named routes of the job without a row, or rows without a route. Read th
 (`jobs/<KEY>/logic/<module>/README.md`, the whole file as it should be after the job) and the route's requests in
 the job's own file, named like the technical part's (`jobs/<KEY>/permissions.json`, or `jobs/<KEY>/permissions-<repo>.json`
 in a factory of several apps; same shape, only what the job adds: `requests`, `not_app`, `who`, `out_of_scope`; fx keeps it
-with the job until its pull request is merged). A file of another name is not read, and the gate says so. Before
+with the job until its pull request is merged). Never copy the factory's entries into it: fx joins the two, entry by
+entry and rule by rule, against the factory's table as it was when the job began. For a refusal rule write only the new
+one, with its place: `"who": {"viewer": {"deny": [{"prefix": "/admin/reports", "status": [403], "before": "/admin/"}]}}`
+(`before`: the prefix of the rule it comes ahead of; a rule for one path goes before the wider rule of its prefix, or it
+is never used). A rule of the factory's that this job must take away is named: `"deny_remove": ["/old/"]`; one only left
+out of the job's list stays. A file of another name is not read, and the gate says so. Before
 you answer, run `fx permissions check <KEY>`: it reads your files as the gate does and lists, without calling the table,
 the routes that still have no row (`gate_would_void`). When it does not say, answer `ask`. Never take who may call a route from what the code does:
 the builder wrote that code.

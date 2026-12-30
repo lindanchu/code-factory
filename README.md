@@ -1141,10 +1141,11 @@ login, it gives you the exact commands to run. Init runs the same check first.
 The tools of the scanners in `security.required` (gitleaks, osv-scanner and semgrep by default) are
 marked required, and `fx doctor` fails without them, because every gate would.
 
-There are two commands: `/auto-factory:code` (a job from a ticket, and everything
-around jobs: init, install, status, the board) and `/auto-factory:review` (a colleague's
-merge request). Alternatively `bash install.sh` installs them as personal skills
-(the commands are then `/auto-factory-code` and `/auto-factory-review`); do not use both.
+There are three commands: `/auto-factory:schedule` (your own Jira tickets, planned over the
+next days and worked through: the one for every day), `/auto-factory:code` (a job from a
+ticket, and everything around jobs: init, install, status, the board) and
+`/auto-factory:review` (a colleague's merge request). Alternatively `bash install.sh` installs them as personal skills
+(the commands are then `/auto-factory-schedule`, `/auto-factory-code` and `/auto-factory-review`); do not use both.
 
 Update, from a terminal:
 
@@ -1329,6 +1330,38 @@ stay `opus` there. To have them on Sonnet too, set both to `"sonnet"`, commit an
   through `fx run --job`.
 - The VM's memory: one box per job at once (and per candidate or package). Its 6 GB held three small web
   jobs at once with room to spare (above); since 3.13 you choose it, from what fx measured (below).
+
+### Upgrading to 3.29.0: the schedule works by itself, a coordinator, reviews handed to the builder, and two fixes
+
+- **One command for every day: `/auto-factory:schedule 1w`.** It plans your tickets and, once you say yes, works through
+  them: a background session per ticket, a review for each merge request, the next ticket after each merge (**Commands**).
+  You answer the questions and merge. `/auto-factory:code` and `/auto-factory:review` stay for everything else: a task
+  without a ticket, a rework, `init`, the board, a colleague's merge request. `/auto-factory:code schedule <time>` now does
+  the same instead of only suggesting.
+- **Several tickets from one conversation.** `/auto-factory:code coordinate <tickets>`: you talk to one session (also from
+  your phone); it opens a background session per ticket and per review (`claude --bg`), brings you their questions one at a
+  time and sends your answers back. It never answers a product question for you and never merges. **To do:** the first
+  time it asks to let background sessions write in the factory folder (`worktree.bgIsolation` in the factory's local
+  settings; `fx session allow-background`). `fx doctor` and `fx init` say whether that is allowed (#91).
+- **Answers given once.** `pr.target` (the branch pull requests go into, per repository), `sessions.review: "auto"` (open
+  the review after each merge request without asking), `sessions.side_by_side` (3), `sessions.background_mode`. Without
+  them you are asked as before (#91).
+- **After a merge**, `fx merged <job>` lists the running jobs of the same repositories, how far each is behind and the files
+  both changed; `fx take-base <job>` merges the new base into a job, whose gate and reviews then run again. That round is
+  not counted against the job (#91).
+- **The learning turn** is given back when its session starts a rework, a new job or a review, and after 20 minutes without a
+  learning command (it was 2 hours); a session whose turn passed can no longer save over the other one's work (#91).
+- **Review findings without Jira.** For a merge request this factory built, `fx review handover <id> --select <ids> --later
+  <ids>` makes the chosen findings the job's next rework (`/auto-factory:code rework <KEY>` needs no note then) and keeps
+  the others in the factory (`fx review later`, `fx status`; the spec writer gets them). They count as accepted, not as
+  false positives, and the next `/auto-factory:review` is a real next round that checks them first (#92).
+- **Permission table.** `fx permissions apply` and the gate join a job's part to the factory's rule by rule: another job's
+  rules are never dropped, a new rule can say its place (`before`), a rule goes only when named (`deny_remove`), and what
+  both changed stops with the two versions (`fx permissions update <job>`). `apply` prints what it added, changed and
+  removed, and now also applies `out_of_scope`. **To do:** a job started before 3.29.0 has no record of the table it began
+  with, so an entry it changed is asked about once (#93).
+- **Partial checks runs** (`fx checks <job> --only`) of one clone take turns, also with a whole run, and each has a log of
+  its own; one that cannot wait answers `next: wait`, not a failure (#90).
 
 ### Upgrading to 3.28.0: the design's rules in every front-end job
 
@@ -1981,6 +2014,11 @@ on this machine.
 ## Commands
 
 ```
+/auto-factory:schedule 1w                       plan your Jira tickets (3d, 5d, 1w, 2w) and, on your yes, work through them
+/auto-factory:schedule                          how far it is; goes on with it, also in a new conversation
+/auto-factory:schedule done PROJ-123            finished elsewhere, or not wanted any more
+/auto-factory:schedule stop                     start no further ticket; what runs goes on
+
 /auto-factory:code <jira link or key> [more]    run issues side by side (space or comma separated)
 /auto-factory:code A-1,A-2,A-3,A-4 --remote     the past 3 tickets: asks to open a session you follow on your phone
 /auto-factory:code task "<what to do>"          a job without Jira
@@ -1989,10 +2027,9 @@ on this machine.
 /auto-factory:code resume PROJ-123              continue a stopped job
 /auto-factory:code rework PROJ-123 "..."        send the PR back to the builder
 /auto-factory:code lessons                      learn now: lessons and knowledge updates
-/auto-factory:code schedule 1w                  which of your Jira tickets to do on which day (3d, 5d, 1w, 2w)
-/auto-factory:code schedule                     how far the saved schedule is
-/auto-factory:code schedule next                run its next tickets (at most 3)
+/auto-factory:code schedule next                run the schedule's next tickets here, by hand (at most 3)
 /auto-factory:code session A-4,A-5              open another session for these tickets (--remote: follow it on your phone)
+/auto-factory:code coordinate A-4,A-5           talk to one session; each ticket and review runs in a background one
 /auto-factory:code session review A-7           open another session for a review; with nothing after it, an empty one
 /auto-factory:code status                       all jobs
 /auto-factory:code capacity                     what the machine has, which steps run, which wait and why
@@ -2011,14 +2048,22 @@ only the time. An agent checks each ticket: clear enough to build, blocked, alre
 another. It puts what others wait for first, then due dates and priority, and keeps tickets that would change the same
 code on different days. You get a table per day with the reason and the questions to send for
 tickets that are not clear, and what does not fit. fx checks the proposal: every ticket found is in it, a
-blocked one comes on a later day than what blocks it, and no day has too many. It changes nothing in Jira and starts no job.
+blocked one comes on a later day than what blocks it, and no day has too many. It changes nothing in Jira and starts no job
+before you say yes.
 How many a day comes from what this factory finished on a usual day; until it has finished enough jobs it is a guess
-of 2 and says so. 
+of 2 and says so.
 
-The schedule is saved in `jobs/_schedules/` (`current.md` to read; yours alone, not in git), and a new one replaces it. Type
-`schedule next` whenever you want to go on: it runs the next tickets, never one whose earlier ticket is not merged yet,
-and says what it waits for when none can start. `schedule` alone shows how far each ticket is, read from its job and
-pull request. A ticket done without the factory: `schedule done PROJ-123`.
+**On your yes it works through the plan by itself.** Each ticket runs in a background session, at most
+`sessions.side_by_side` (3) at a time; each merge request is reviewed in one of its own. Their questions come to the
+conversation you typed the command in, one at a time. **You answer and you merge**; it never does either. When one is
+merged, the next ticket starts, never one whose earlier ticket is not merged yet. A merge request you have not merged
+keeps its place, so they do not pile up. The yes is for the tickets of that schedule only; a new schedule asks again.
+Close the conversation when you like: `/auto-factory:schedule` in a new one goes on from there. While it waits it looks at
+the pull requests every 2 minutes, which costs no tokens; nothing new starts while no conversation is open.
+
+The schedule is saved in `jobs/_schedules/` (`current.md` to read; yours alone, not in git), and a new one replaces it. How
+far each ticket is comes from its job and pull request. Without background sessions, `/auto-factory:code schedule next`
+runs the next tickets in the conversation itself, each time you type it.
 
 Settings in `factory.json`: `schedule.per_day`, `schedule.work_days` (Monday to Friday by default) and
 `jira.projects` (by default where this factory's jobs came from; with none yet, it asks once). `--per-day`, `--from` and `--projects` do the
@@ -2124,7 +2169,10 @@ plugins/auto-factory/skills/code/     SKILL.md (/auto-factory:code), fx, mobile.
                                       jira-push.md, jira-fetch.md: what the small agents that update
                                       Jira and read an issue without a token follow;
                                       schedule.md: what the agent that suggests a schedule follows
+                                      plan.md: the rules of /auto-factory:schedule
+                                      coordinate.md: the coordinator's rules, and those of its background sessions
                                       sandbox/fx-sandbox.yaml: the VM where merge requests run
+plugins/auto-factory/skills/schedule/ SKILL.md (/auto-factory:schedule): follows code/plan.md and code/coordinate.md
 plugins/auto-factory/skills/review/   SKILL.md (/auto-factory:review): follows the rules of code/SKILL.md
                                       and code/review.md
 plugins/auto-factory/skills/code/shared/  what the UI checks measure with: the screen comparer, the app
